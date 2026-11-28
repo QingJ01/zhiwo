@@ -7,6 +7,7 @@ export * from './vault.js';
 export * from './guard.js';
 export * from './delivery.js';
 export * from './compile.js';
+export * from './context-pack.js';
 export * from './semantic.js';
 export * from './extract.js';
 export * from './redact.js';

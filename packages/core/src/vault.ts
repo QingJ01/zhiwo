@@ -8,6 +8,7 @@ import { withFileLock } from './lock.js';
 import { History, appendActivity, contentHash, readActivity, type Activity, type Revision } from './history.js';
 import { SourceStore } from './sources.js';
 import { DEFAULT_CAPTURE, type CaptureConfig } from './capture.js';
+import type { ContextPackConfig } from './context-pack.js';
 import { resolvePermissions, scanMemoryText, type ClientConfig } from './guard.js';
 import { VaultIndex, type Hit, type SearchFilter } from './index-db.js';
 import { judgeAgainstNeighbour, type GuardVerdict } from './lib/contradictionGuards.js';
@@ -33,6 +34,7 @@ export interface VaultConfig {
   defaultPolicy: ClientConfig;
   /** Session capture switches (plan step 1, M4). */
   capture?: Partial<CaptureConfig>;
+  contextPacks?: ContextPackConfig;
 }
 
 const DEFAULT_CONFIG: VaultConfig = {

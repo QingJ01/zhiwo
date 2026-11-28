@@ -52,6 +52,10 @@ export interface DeliverOptions {
   /** Current situation, e.g. `coding`, `writing/twitter`. */
   context?: string;
   budgetTokens?: number;
+  /** Optional compiled-projection cost, including its per-record layout. */
+  recordCost?: (item: Item) => number;
+  /** Optional key for equivalent records in a projection. */
+  deduplicate?: (item: Item) => string;
   now?: Date;
   /** Set false for local previews (the CLI), which are not deliveries to an AI. */
   receipt?: boolean;
@@ -133,12 +137,16 @@ export function deliver(vault: Vault, policy: ClientPolicy, hits: Hit[], opts: D
   // sources; it is not used for records.)
   const budget = opts.budgetTokens ?? DEFAULT_BUDGET_TOKENS;
   const served = new Set<string>();
+  const keys = new Set<string>();
   let spent = 0;
   for (const h of admitted) {
-    const cost = estimateTokens(renderItem(h.item, { now }));
+    const key = opts.deduplicate?.(h.item);
+    if (key !== undefined && keys.has(key)) continue;
+    const cost = opts.recordCost?.(h.item) ?? estimateTokens(renderItem(h.item, { now }));
     if (spent + cost > budget) { dropped.push({ id: h.item.id, reason: 'budget' }); continue; }
     spent += cost;
     served.add(h.item.id);
+    if (key !== undefined) keys.add(key);
   }
   const items = admitted.filter((h) => served.has(h.item.id)).map((h) => h.item);
 

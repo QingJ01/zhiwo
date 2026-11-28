@@ -156,10 +156,11 @@ export async function hybridRecall(
   query: string,
   filter: SearchFilter,
   embedder: Embedder | null,
+  accepts: (hit: Hit) => boolean = () => true,
 ): Promise<RecallResult> {
   const limit = filter.limit ?? 10;
   const wide = { ...filter, limit: limit * 3 };
-  const keyword = vault.search(query, wide);
+  const keyword = vault.search(query, wide).filter(accepts);
   if (!embedder) return { hits: keyword.slice(0, limit), lanes: { keyword: true, vector: false }, pending: 0 };
 
   let vector: Hit[] = [];
@@ -167,7 +168,7 @@ export async function hybridRecall(
   let degraded: string | undefined;
   const cache = VectorCache.for(vault);
   try {
-    const candidates = vault.list({ ...filter, limit: 5000 }).filter((h) => embeddable(h.item));
+    const candidates = vault.list({ ...filter, limit: 5000 }).filter((h) => accepts(h) && embeddable(h.item));
     pending = (await ensureEmbedded(cache, embedder, candidates.map((h) => h.item))).pending;
     const [q] = await embedder.embed([query]);
     const scored = candidates
