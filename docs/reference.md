@@ -364,7 +364,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `zhiwo init` | 创建资料库。不覆盖已有文件 |
 | `zhiwo connect <claude-code\|codex\|cursor\|gemini-cli\|all> [--dry-run]` | 写入 MCP 配置、会话开始钩子和采集钩子（Gemini CLI：SessionStart 注入，AfterAgent / PreCompress / SessionEnd 采集）。改动前备份为 `*.bak-zhiwo`，只动自己的条目，可重复执行。`all` 只在有 `~/.gemini` 时包括 Gemini CLI |
 | `zhiwo connect --remote [--url 地址]` | 打印每个网页端和个人 agent 的接入步骤 |
-| `zhiwo context [--client c] [--cwd 目录] [--context 场合]` | 预览会话开始时 AI 会看到什么。不写回执 |
+| `zhiwo context [--client c] [--cwd 目录] [--context 场合] [--pack] [--task 文本] [--budget tokens]` | 预览会话上下文。场合包可按任务做本地关键词召回。不写回执 |
 | `zhiwo me` / `zhiwo now` | 分别预览「你是谁」和「当下」两部分 |
 | `zhiwo remember <内容> --facet <f> [--space s] [--basis b] [--kind k] [--applies-to 场合] [--tag t] [--title t] [--supersedes id]` | 记一条。在 git 仓库里，`decision` / `convention` / `fact` 默认记到当前项目，其余默认 `personal` |
 | `zhiwo recall <关键词> [--facet f] [--space s] [--context 场合] [--as-of 日期]` | 查找；`--as-of` 查那一天成立的记录（包括后来被替代的） |
@@ -406,7 +406,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | 工具 | 参数 | 作用 |
 | --- | --- | --- |
 | `get_me` | `context?` | `me.md` + 按维度整理的自我模型 |
-| `get_context` | `project?` `context?` | `now.md` + 当前项目的约定、决定、事实、笔记 + 最近 14 天的更新 |
+| `get_context` | `project?` `context?` `pack?` `task?` `budget_tokens?` `exclude_ids?` | 默认返回 `now.md`、当前项目和最近更新。传入场合包参数后按 L5 规则编译 |
 | `recall` | `query` `facets?` `spaces?` `context?` `limit?` `as_of?` | 关键词 + 语义查找；`as_of` 查那一天成立的记录 |
 | `timeline` | `topic` `context?` | 一个主题随时间的变化，包括被替代的旧说法 |
 | `lookup_source` | `query` `limit?` | 在你分享出来的原始对话里找原文片段（见下方「查原文」） |
@@ -446,6 +446,40 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 **会话。** 每个 MCP 会话单独打开资料库，互不干扰；会话 id 就是这次对话的依据 id，所以同一个常驻服务里的不同对话各算一份依据。会话只属于开它的那个客户端，30 分钟不活动自动关闭。
 
 **后台整理。** 收到 `checkpoint` 或 `/v1/ingest` 后，配置了 LLM 时 2 秒后启动一次后台抽取（连续收到多次只启动一次）。
+
+## L5 上下文包和工作集
+
+用 `zhiwo context --pack --context coding` 预览启动包。任务确定后，用
+`zhiwo context --task "quasar protocol" --budget 1200` 在本地检查任务召回结果。
+设置 `.zhiwo/config.json` 中的 `contextPacks.enabled: true` 可让会话启动钩子和默认 CLI 预览使用场合包。
+现有 MCP 客户端可传 `get_context({ "pack": true, "context": "coding" })` 请求启动包，
+随后传 `task` 和可选的 `exclude_ids`（最多 100 个）加载任务相关记录。
+更细的查询继续使用 `recall`。
+
+在现有配置里添加以下字段，记录 ID 可从 `zhiwo recall` 的输出取得：
+
+```json
+{
+  "contextPacks": {
+    "enabled": true,
+    "pins": {
+      "*": ["20261129-11111111"],
+      "coding": ["20261129-22222222"],
+      "coding/review": ["20261129-33333333"]
+    },
+    "clients": {
+      "cursor": { "context": "coding/review", "budgetTokens": 1200 }
+    }
+  }
+}
+```
+
+置顶按具体场合、父场合、通用场合的顺序取最多五个不同 ID，每条仍须满足客户端权限、项目、场合和生命周期规则，也须装得进预算。场合由请求、客户端配置、项目默认值（`coding`）依次决定。
+工作集按置顶、稳定、进行中、任务召回、最近变化组织。任务相关记录优先归入任务栏，置顶记录保留在置顶栏。最近变化窗口为 14 天。
+
+预算覆盖整份包的估算 token（含外壳、标题和手写资料的摘录），默认 Cursor 1600，其余客户端 2400。显式预算覆盖客户端配置，MCP 接受 0–16000，过小的预算可以得到空文本。置顶先分配，余量按栏交错分配，避免长任务栏抢占稳定资料和最近变化。
+
+启动和 CLI 预览不联网。使用 MCP 的 `task` 且配置了嵌入模型时，任务查询和符合范围的候选可发给该模型，失败时回到关键词并标明降级。原始数据的权限配置仍由 `defaultPolicy` / `clients` 控制。旧式调用、HTTP `/v1/context` 和导出继续使用原有输出。
 
 ## 篇幅预算
 

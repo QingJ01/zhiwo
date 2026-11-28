@@ -15,6 +15,7 @@ let tmp: string;
 let home: string;
 let vault: string;
 let realHome: string | undefined;
+let realProfile: string | undefined;
 
 const run = (args: string[], input?: string) => execFileSync(process.execPath, [BIN, ...args, '--home', vault], {
   encoding: 'utf8', input, env: { ...process.env, HOME: home }, cwd: tmp,
@@ -27,11 +28,16 @@ beforeAll(() => {
   vault = join(tmp, 'vault');
   mkdirSync(home);
   realHome = process.env.HOME;
-  process.env.HOME = home; // connect() reads os.homedir()
+  realProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home; // os.homedir() uses USERPROFILE on Windows.
   run(['init']);
 });
 afterAll(() => {
-  process.env.HOME = realHome;
+  if (realHome === undefined) delete process.env.HOME;
+  else process.env.HOME = realHome;
+  if (realProfile === undefined) delete process.env.USERPROFILE;
+  else process.env.USERPROFILE = realProfile;
   rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -127,6 +133,23 @@ describe('hook session-start', () => {
     });
     expect(out).toBe('');
   });
+
+  it('uses an enabled L5 pack for the preview and the hook', () => {
+    const file = join(vault, '.zhiwo', 'config.json');
+    const original = readFileSync(file, 'utf8');
+    const saved = run(['remember', 'Synthetic launch preference', '--facet', 'preference']);
+    const id = /\d{8}-[0-9a-f]{8}/.exec(saved)![0];
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(original), contextPacks: { enabled: true, pins: { '*': [id] } } }));
+    try {
+      const preview = run(['context', '--client', 'cursor', '--budget', '250']);
+      expect(preview).toContain('### 置顶');
+      expect(preview).toContain(id);
+      const emitted = JSON.parse(run(['hook', 'session-start', '--client', 'cursor'], '{}'));
+      expect(emitted.additional_context).toContain(id);
+    } finally {
+      writeFileSync(file, original);
+    }
+  });
 });
 
 describe('mcp server over stdio', () => {
@@ -155,6 +178,17 @@ describe('mcp server over stdio', () => {
 
       const me = await client.callTool({ name: 'get_me', arguments: {} });
       expect(JSON.stringify(me.content)).toContain('语言风格');
+
+      const pack = await client.callTool({
+        name: 'get_context', arguments: { task: '短句', context: 'writing', budget_tokens: 600 },
+      });
+      expect(JSON.stringify(pack.content)).toContain('任务召回');
+      expect(JSON.stringify(pack.content)).toContain('反问');
+      const loaded = /\d{8}-[0-9a-f]{8}/.exec(JSON.stringify(pack.content))![0];
+      const more = await client.callTool({
+        name: 'get_context', arguments: { task: '短句', exclude_ids: [loaded] },
+      });
+      expect(JSON.stringify(more.content)).not.toContain(loaded);
 
       // An observation is held as a hypothesis until reinforced from another conversation.
       const guess = await client.callTool({
@@ -262,7 +296,7 @@ describe('an untrusted client over MCP', () => {
 });
 
 describe('concurrent writers', () => {
-  const CORE = fileURLToPath(new URL('../../core/dist/index.js', import.meta.url));
+  const CORE = new URL('../../core/dist/index.js', import.meta.url).href;
   const script = (id: string, n: number) => `
     process.removeAllListeners('warning');
     const { Vault } = await import(${JSON.stringify(CORE)});
