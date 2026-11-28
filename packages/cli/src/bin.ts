@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  BASES, FACETS, LLM_CONFIG, Vault, VectorCache, pipelineStatus, extract, importDrafts, isLlmConfigured, parseImport, compileContext, compileMe, compileSession, confidence, defaultHome, deliver,
+  BASES, FACETS, LLM_CONFIG, Vault, VectorCache, pipelineStatus, extract, importDrafts, isLlmConfigured, parseImport, compileContext, compileMe, compilePack, compileSession, confidence, defaultHome, deliver,
   embedConfigFromEnv, embedderFromEnv, recallAsOf, timeline, whenOf, ensureEmbedded, hybridRecall, isBasis, isFacet, isKind, rememberSemantic,
   renderItem, resolveProject, sanitizeQuery, scanMemoryText, servedFilter, standing, type Item,
 } from '@zhiwo/core';
@@ -27,7 +27,7 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
 用法:
   zhiwo init                         创建资料库（默认 ~/zhiwo，可用 --home 或 ZHIWO_HOME 指定）
   zhiwo connect <tool...> [--dry-run]  接入 AI 工具：${TARGETS.join(' | ')} | all
-  zhiwo context [--client c] [--cwd dir]  预览会话开始时 AI 会看到什么
+  zhiwo context [--client c] [--cwd dir] [--pack] [--task 文本] [--budget tokens]
   zhiwo remember <内容> --facet <f> [--space s] [--basis b] [--kind k] [--applies-to 场合] [--tag t] [--supersedes id]
   zhiwo recall <关键词> [--facet f] [--space s] [--context 场合] [--as-of 日期]
   zhiwo timeline <主题>              一个主题随时间的变化（包括被替代的旧说法）
@@ -113,6 +113,8 @@ async function main(argv: string[]): Promise<void> {
       basis: { type: 'string' },
       kind: { type: 'string' },
       context: { type: 'string' },
+      pack: { type: 'boolean' },
+      task: { type: 'string' },
       from: { type: 'string' },
       days: { type: 'string' },
       since: { type: 'string' },
@@ -193,7 +195,12 @@ async function main(argv: string[]): Promise<void> {
       const vault = openVault(home);
       const policy = vault.policy(client);
       const cwd = resolve(o.cwd ?? process.cwd());
-      const s = compileSession(vault, policy, { cwd, context: o.context, receipt: false });
+      const options = { cwd, context: o.context, receipt: false };
+      const budgetTokens = o.budget === undefined ? undefined : Number(o.budget);
+      if (o.budget !== undefined && (!/^\d+$/.test(o.budget) || !Number.isSafeInteger(budgetTokens))) fail('--budget 需要非负整数');
+      const s = o.pack || o.task !== undefined || budgetTokens !== undefined || vault.config().contextPacks?.enabled === true
+        ? compilePack(vault, policy, { ...options, task: o.task, budgetTokens })
+        : compileSession(vault, policy, options);
       process.stdout.write(`${s.text}\n`);
       console.error(`\n(${s.ids.length} 条记录，${s.text.length} 字符，未列出 ${s.dropped.filter((d) => d.reason === 'budget').length} 条；客户端 ${client}；项目 ${resolveProject(cwd)?.space ?? '无'})`);
       return;
@@ -607,7 +614,8 @@ async function main(argv: string[]): Promise<void> {
         const payload = (() => { try { return JSON.parse(readStdin() || '{}'); } catch { return {}; } })();
         const cwd = payload.cwd ?? payload.workspace_roots?.[0] ?? process.cwd();
         const vault = openVault(home);
-        const s = compileSession(vault, vault.policy(client), { cwd });
+        const buildContext = vault.config().contextPacks?.enabled === true ? compilePack : compileSession;
+        const s = buildContext(vault, vault.policy(client), { cwd, tool: 'session-start' });
         // Work left over from earlier sessions (a Codex session's last part closes only after 30
         // idle minutes, with no hook firing then): give the worker a chance now. Cheap: it exits
         // at once if another worker runs or there is nothing to do.

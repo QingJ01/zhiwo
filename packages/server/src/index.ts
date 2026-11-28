@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
-  BASES, DATA_NOTICE, FACETS, KINDS, VISIBILITIES, canServe, compileContext, compileMe, deliver, policyCovers,
+  BASES, DATA_NOTICE, FACETS, KINDS, VISIBILITIES, canServe, compileContext, compileMe, compileTaskPack, deliver, policyCovers,
   LlmNotConfiguredError, embedderFromEnv, extract, hybridRecall, isLlmConfigured, permissionsOf, readReceipts, recallAsOf,
   redact, rememberSemantic, renderItem, resolveProject, sanitizeQuery, searchSources, servedFilter, timeline, READ_TOOLS,
   type ClientPolicy, type Embedder, type Vault,
@@ -11,6 +11,7 @@ import { z } from 'zod';
 
 export const SERVER_INSTRUCTIONS = `Zhiwo（知我）是用户的个人上下文库：用户是谁（语言风格、行为、知识、思维、偏好）、现在在做什么、各个项目的约定和决定。
 - 开始一段新对话、且还没看到 <zhiwo> 块时，先调用 get_me 和 get_context。
+- 当前任务明确后，需要补充上下文时可调用 get_context 并传入简短的 task；用 exclude_ids 跳过本对话已加载的记录。
 - 用户明确表达偏好、做出决定、或说「记住」时，调用 remember（basis=stated）；用户纠正你时用 basis=corrected。
 - 你从用户的做法里看到的（basis=observed）或你自己的归纳（basis=inferred）也可以记，但它们只是假设：在有第二个独立依据或用户确认之前不会被当真。再次看到同一件事时用 reinforce 给已有记录加依据，不要重复新建。
 - 一段对话里有不少值得记的内容时（或用户说「把这次聊的记一下」），把对话原文交给 extract_memories，由它拆成多条并和已有记录比对；零散的一两条用 remember。
@@ -90,14 +91,24 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
 
   server.registerTool('get_context', {
     title: 'What the user is doing now',
-    description: '返回当下状态（now.md）、当前项目的约定/决定/事实，以及最近更新。会话开始时调用。',
+    description: '返回当下状态、当前项目和最近变化。pack 为 true 时加载场合上下文包。任务明确后传入 task，按需召回。',
     inputSchema: {
       project: z.string().optional().describe('项目 slug（如 "acme-api"）。不填则按当前工作目录的 git 仓库识别。'),
       context: contextArg,
+      pack: z.boolean().optional(),
+      task: z.string().trim().min(1).max(2000).optional().describe('当前任务的简短描述。配置嵌入模型时用于语义检索。'),
+      budget_tokens: z.number().int().min(0).max(16000).optional(),
+      exclude_ids: z.array(z.string().max(128)).max(100).optional().describe('本对话已经加载的记录 ID，避免重复提供。'),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-  }, async ({ project: slug, context }) => {
+  }, async ({ project: slug, context, pack, task, budget_tokens, exclude_ids }) => {
     const p = slug ? { space: `projects/${slug}`, slug, root: '', remote: null, repoKey: null } : project();
+    if (pack || task !== undefined || budget_tokens !== undefined || exclude_ids !== undefined) {
+      const c = await compileTaskPack(vault, vault.policy(client), {
+        project: p, context, task, budgetTokens: budget_tokens, exclude: exclude_ids,
+      }, embedder);
+      return text(c.text);
+    }
     const c = compileContext(vault, policy, { project: p, context });
     return text(`${DATA_NOTICE}\n\n${c.text || '（暂无当下状态。）'}${nudge}`);
   });
