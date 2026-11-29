@@ -180,7 +180,7 @@ export function GovernanceView({ initialSub, onRefreshPulse }: GovernanceViewPro
       <div className="page-wrap">
         <div className="between">
           <div>
-            <h2 className="title-lg">治理与观测</h2>
+            <div className="eyebrow">OBSERVATORY</div><h1 className="title-lg">治理与观测</h1>
             <div className="muted">待办裁决、知识库维护，以及读取回执与活动安全审计。</div>
           </div>
           <div className="tabs">

@@ -24,6 +24,7 @@ export async function streamAppChat(
     cwd?: string;
   },
   onDelta: (delta: string) => void = () => {},
+  signal?: AbortSignal,
 ): Promise<ChatTurnResult> {
   const conversationId = opts.conversationId?.trim() || `chat-${new Date().toISOString().slice(0, 10)}-${randomUUID().slice(0, 8)}`;
   const incognito = Boolean(opts.incognito);
@@ -31,9 +32,16 @@ export async function streamAppChat(
   if (!lastUser) throw new Error('消息内容不能为空');
 
   return withVault(hooks, async (vault) => {
+    signal?.throwIfAborted();
     const policy = vault.policy('app');
     const isQueryOnly = /^[?？]/.test(lastUser) || /^\/(?:找|recall|search)\s+/i.test(lastUser);
     const cleanedQuery = lastUser.replace(/^[?？]|^\/(?:找|recall|search)\s+/i, '').trim();
+
+    if (incognito && isQueryOnly) {
+      const reply = '无痕模式下不检索资料库。退出无痕后可以继续查找。';
+      onDelta(reply);
+      return { conversationId, reply, usedMemories: [], savedCards: [], hypothesisCards: [], offlineMode: !isLlmConfigured(), incognito };
+    }
 
     if (!isLlmConfigured()) {
       if (isQueryOnly) {
@@ -98,13 +106,13 @@ export async function streamAppChat(
     }
 
     const now = new Date();
-    const compiled = compileSessionOrPack(vault, policy, {
+    const compiled = incognito ? { ids: [], text: '' } : compileSessionOrPack(vault, policy, {
       cwd: opts.cwd,
       context: opts.context,
-      receipt: false,
+      receipt: true,
       now,
     });
-    const recalled = await recall(vault, policy, cleanedQuery || lastUser, {
+    const recalled = incognito ? { items: [], degraded: undefined } : await recall(vault, policy, cleanedQuery || lastUser, {
       context: opts.context,
       limit: 8,
       receipt: !incognito,
@@ -131,9 +139,10 @@ export async function streamAppChat(
     const res = await streamChat(
       [{ role: 'system', content: sysParts.join('\n\n') }, ...opts.messages],
       onDelta,
-      { fetchImpl: hooks.fetchImpl },
+      { fetchImpl: hooks.fetchImpl, signal },
     );
 
+    signal?.throwIfAborted();
     const savedCards: Item[] = [];
     const hypothesisCards: Item[] = [];
     if (!incognito) {

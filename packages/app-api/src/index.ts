@@ -102,7 +102,7 @@ export function createAppApi(hooks: AppRuntimeHooks = {}) {
 
     listAppChats: () => listAppChats(hooks),
     getAppChat: (id: string) => getAppChat(hooks, id),
-    streamAppChat: (opts: Parameters<typeof streamAppChat>[1], onDelta?: (delta: string) => void) => streamAppChat(hooks, opts, onDelta),
+    streamAppChat: (opts: Parameters<typeof streamAppChat>[1], onDelta?: (delta: string) => void, signal?: AbortSignal) => streamAppChat(hooks, opts, onDelta, signal),
 
     getSettings: () => getSettings(hooks),
     saveModelSettings: (input: Parameters<typeof saveModelSettings>[1]) => saveModelSettings(hooks, input),
@@ -120,6 +120,7 @@ export type AppAction = keyof AppApi;
 
 /** Dispatch one named RPC action from IPC or HTTP adapters without exposing dynamic arbitrary code. */
 export async function dispatchAppAction(api: AppApi, action: AppAction, payload?: unknown): Promise<unknown> {
+  if (!Object.hasOwn(api, action)) throw new Error('Unknown action');
   const fn = api[action];
   if (typeof fn !== 'function') throw new Error(`unknown action: ${String(action)}`);
   return (fn as (arg?: unknown) => Promise<unknown> | unknown)(payload);

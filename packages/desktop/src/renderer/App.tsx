@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Icon } from './Icon';
 import { rpc } from './api';
 import { ChatView } from './views/ChatView';
 import { ConnectView } from './views/ConnectView';
@@ -10,10 +11,24 @@ type Tab = 'chat' | 'governance' | 'memories' | 'connect';
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('chat');
+  const [connectionSub, setConnectionSub] = useState<string>();
   const [govSub, setGovSub] = useState<string>('inbox');
   const [pulse, setPulse] = useState<any>(null);
   const [oauthRequests, setOauthRequests] = useState<any[]>([]);
+  const [chatKey, setChatKey] = useState(0);
+  const [historyId, setHistoryId] = useState<string>();
+  const [recents, setRecents] = useState<{ id: string; title?: string }[]>([]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [results, setResults] = useState<{ id: string; title: string }[]>([]);
+  const [memoryId, setMemoryId] = useState<string>();
+  const [theme, setTheme] = useState(() => localStorage.getItem('zhiwo-theme') || 'system');
+  const searchDialog = useRef<HTMLDialogElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [onboardingProfile, setOnboardingProfile] = useState(false);
+  const profileDialog = useRef<HTMLDialogElement>(null);
+  const [intro, setIntro] = useState({ identity: '', work: '', preference: '' });
+  useEffect(() => { if (onboardingProfile) profileDialog.current?.showModal(); }, [onboardingProfile]);
   const [busyInit, setBusyInit] = useState(false);
   const [err, setErr] = useState('');
 
@@ -21,6 +36,7 @@ export default function App() {
     try {
       const p = await rpc<any>('getPulse');
       setPulse(p);
+      if (p?.vaultExists) void rpc<typeof recents>('listAppChats').then(setRecents).catch(() => setRecents([]));
       if (p?.pendingOAuthCount > 0) {
         const c = await rpc<any>('getConnectorOverview');
         setOauthRequests(c.pendingRequests ?? []);
@@ -44,7 +60,9 @@ export default function App() {
   }, [refreshPulse]);
 
   const navigate = (nextTab: Tab, sub?: string) => {
+    setSettingsOpen(false);
     setTab(nextTab);
+    if (nextTab === 'connect') setConnectionSub(sub);
     if (nextTab === 'governance' && sub) setGovSub(sub);
   };
 
@@ -57,61 +75,111 @@ export default function App() {
     }
   };
 
-  const dotClass = !pulse?.vaultExists
-    ? 'warn'
-    : pulse?.worker?.busy
-      ? 'busy'
-      : (pulse?.securityAlertsRecent > 0 || pulse?.queueFailed > 0 || pulse?.pipelineFailed > 0)
-        ? 'bad'
-        : (pulse?.pendingCount > 0 || pulse?.queuePending > 0 || pulse?.pipelinePending > 0)
-          ? 'warn'
-          : '';
-
-  const heartbeatText = !pulse
-    ? '连接中…'
-    : !pulse.vaultExists
-      ? '待创建资料库'
-      : pulse.worker?.busy
-        ? `正在运行：${pulse.worker.currentJob || '后台任务'}`
-        : `空闲 · 新增 ${pulse.capturedToday} / 读取 ${pulse.readsToday}`;
+  const pages = [
+    ['chat', '对话', 'chat'], ['governance', '治理与观测', 'inbox'],
+    ['memories', '记忆', 'book'], ['connect', '连接', 'plug'],
+  ] as const;
+  function newChat() {
+    setHistoryId(undefined);
+    setChatKey((value) => value + 1);
+    navigate('chat');
+  }
+  useEffect(() => {
+    const bind = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        const overlays = document.querySelectorAll<HTMLElement>('.overlay');
+        if (overlays.length && !document.querySelector('dialog[open]')) {
+          overlays[overlays.length - 1]?.click();
+          event.preventDefault();
+        }
+      }
+      if (!(event.ctrlKey || event.metaKey) || event.isComposing) return;
+      if (event.key.toLowerCase() === 'k') { event.preventDefault(); setSearch(''); setSearchOpen(true); }
+      if (event.key.toLowerCase() === 'n') { event.preventDefault(); if (!document.querySelector('dialog[open]')) newChat(); }
+    };
+    window.addEventListener('keydown', bind);
+    return () => window.removeEventListener('keydown', bind);
+  }, []);
+  useEffect(() => {
+    const font = localStorage.getItem('zhiwo-reading');
+    const size = Number(localStorage.getItem('zhiwo-reading-size'));
+    document.documentElement.style.setProperty('--reading-font', font === 'sans' ? 'var(--sans)' : 'var(--serif)');
+    if ([16, 19, 22, 25].includes(size)) document.documentElement.style.setProperty('--reading-size', size + 'px');
+    if (theme === 'system') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
+    localStorage.setItem('zhiwo-theme', theme);
+  }, [theme]);
+  useEffect(() => {
+    if (searchOpen && !searchDialog.current?.open) searchDialog.current?.showModal();
+    else searchDialog.current?.close();
+  }, [searchOpen]);
+  useEffect(() => {
+    setResults([]);
+    if (!search.trim() || !searchOpen || !pulse?.vaultExists) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void rpc<any>('queryMemories', { query: search.trim(), limit: 6 })
+        .then((value) => { if (active) setResults((value.items ?? []).map((row: any) => row.item ?? row)); })
+        .catch((error) => { if (active) setErr(String(error)); });
+    }, 180);
+    return () => { active = false; clearTimeout(timer); };
+  }, [search, searchOpen, pulse?.vaultExists]);
+  useEffect(() => {
+    const selector = 'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]';
+    let panel: HTMLElement | undefined;
+    let trigger: HTMLElement | null;
+    const change = () => {
+      const next = Array.from(document.querySelectorAll<HTMLElement>('.overlay > .drawer, .overlay > .modal')).at(-1);
+      if (next === panel) return;
+      if (!panel && next) trigger = document.activeElement as HTMLElement | null;
+      panel = next;
+      if (next) {
+        next.setAttribute('role', 'dialog');
+        next.setAttribute('aria-modal', 'true');
+        if (!next.hasAttribute('aria-label')) next.setAttribute('aria-label', next.querySelector('h2, h3')?.textContent || '详情');
+        (next.querySelector<HTMLElement>(selector) ?? next).focus();
+      } else if (trigger?.isConnected) trigger.focus();
+    };
+    const trap = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab' || !panel || document.querySelector('dialog[open]')) return;
+      const controls = Array.from(panel.querySelectorAll<HTMLElement>(selector)).filter((el) => el.getClientRects().length > 0);
+      const first = controls[0], last = controls.at(-1);
+      if (!first || !last) return;
+      if (!panel.contains(document.activeElement) || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    };
+    const observer = new MutationObserver(change);
+    observer.observe(document.getElementById('root')!, { childList: true, subtree: true });
+    document.addEventListener('keydown', trap);
+    return () => { observer.disconnect(); document.removeEventListener('keydown', trap); };
+  }, []);
+  const warnings = (pulse?.pendingCount ?? 0) + (pulse?.queueFailed ?? 0) + (pulse?.pipelineFailed ?? 0) + (pulse?.securityAlertsRecent ?? 0);
 
   return (
     <div className="shell">
       <aside className="sidebar">
-        <div className="brand">
-          <h1>知我 Zhiwo</h1>
-          <span className="pill muted">本机</span>
-        </div>
-
-        <nav className="nav-list">
-          <button className={`nav-btn ${tab === 'chat' ? 'active' : ''}`} onClick={() => navigate('chat')}>
-            <span>💬 对话</span>
-          </button>
-          <button className={`nav-btn ${tab === 'governance' ? 'active' : ''}`} onClick={() => navigate('governance', 'inbox')}>
-            <span>🧭 治理与观测</span>
-            {(pulse?.pendingCount ?? 0) > 0 && <span className="badge">{pulse.pendingCount}</span>}
-          </button>
-          <button className={`nav-btn ${tab === 'memories' ? 'active' : ''}`} onClick={() => navigate('memories')}>
-            <span>🧠 记忆</span>
-          </button>
-          <button className={`nav-btn ${tab === 'connect' ? 'active' : ''}`} onClick={() => navigate('connect')}>
-            <span>🔌 连接</span>
-            {(pulse?.unconnectedTools?.length ?? 0) > 0 && <span className="badge">{pulse.unconnectedTools.length}</span>}
-          </button>
+        <div className="brand"><h1>zhiwo</h1><small>知我</small></div>
+        <button className="nav-btn btn" aria-label="新对话" onClick={newChat}><span><Icon name="plus"/><span className="nav-label">新对话</span></span><kbd>Ctrl N</kbd></button>
+        <button className="nav-btn sidebar-search" aria-label="搜索" onClick={() => { setSearch(''); setSearchOpen(true); }}><span><Icon name="search"/><span className="nav-label">搜索</span></span><kbd>Ctrl K</kbd></button>
+        <div className="sidebar-label workspace-label">工作空间</div>
+        <nav className="nav-list" aria-label="主导航">
+          {pages.map(([id, label, icon]) => <button key={id} aria-label={label} aria-current={!settingsOpen && tab === id ? 'page' : undefined}
+            className={`nav-btn ${!settingsOpen && tab === id ? 'active' : ''}`} onClick={() => { setSettingsOpen(false); setMemoryId(undefined); navigate(id, id === 'governance' ? 'inbox' : undefined); }}>
+            <span><Icon name={icon}/><span className="nav-label">{label}</span></span>
+            {id === 'governance' && warnings > 0 && <span className="badge">{warnings}</span>}
+            {id === 'connect' && (pulse?.outdatedTools?.length || oauthRequests.length) > 0 && <span className="badge">{(pulse?.outdatedTools?.length ?? 0) + oauthRequests.length}</span>}
+          </button>)}
         </nav>
-
-        <div className="sidebar-foot">
-          <button className="heartbeat" title="点击打开运行与审计日志" onClick={() => navigate('governance', 'obs')}>
-            <span className={`dot ${dotClass}`} />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{heartbeatText}</span>
-          </button>
-          <button className="nav-btn" onClick={() => setSettingsOpen(true)}>
-            <span>⚙️ 设置</span>
-          </button>
-        </div>
+        <div className="sidebar-label">最近对话</div>
+        <div className="sidebar-recents">{recents.slice(0, 20).map((item) => <button className={`nav-btn ${historyId === item.id ? 'active' : ''}`} key={item.id}
+          onClick={() => { setSettingsOpen(false); setHistoryId(item.id); setChatKey((value) => value + 1); navigate('chat'); }}>{item.title || item.id}</button>)}</div>
+        <div className="sidebar-foot"><button className={`nav-btn ${settingsOpen ? 'active' : ''}`} aria-label="设置" onClick={() => setSettingsOpen(true)}><span><Icon name="settings"/><span className="nav-label">设置</span></span></button></div>
       </aside>
 
       <main className="main-area">
+        <header className="topbar"><span>知我</span><Icon name="chev" size={14}/><strong>{settingsOpen ? '设置' : pages.find(([id]) => tab === id)?.[1]}</strong><button className="theme-shortcut btn sm" aria-label="切换主题" onClick={() => setTheme(getComputedStyle(document.documentElement).colorScheme === 'dark' ? 'light' : 'dark')}><Icon name={theme === 'dark' ? 'sun' : 'moon'}/></button></header>
         {oauthRequests.length > 0 && (
           <div className="oauth-banner">
             <div>
@@ -127,7 +195,7 @@ export default function App() {
 
         {err && <div style={{ padding: '8px 18px' }}><span className="pill bad">{err}</span></div>}
 
-        {pulse && !pulse.vaultExists ? (
+        {settingsOpen ? <SettingsModal onClose={() => setSettingsOpen(false)} onRefreshPulse={() => void refreshPulse()} theme={theme} onTheme={setTheme}/> : pulse && !pulse.vaultExists ? (
           <div className="content-scroll">
             <div className="page-wrap" style={{ maxWidth: 640, marginTop: 40 }}>
               <div className="card col">
@@ -149,6 +217,7 @@ export default function App() {
                       try {
                         await rpc('switchVaultRoot', { root: pulse.vaultRoot, createIfMissing: true });
                         await refreshPulse();
+                        setOnboardingProfile(true);
                       } catch (e) {
                         setErr(e instanceof Error ? e.message : String(e));
                       } finally {
@@ -179,15 +248,56 @@ export default function App() {
           </div>
         ) : (
           <>
-            {tab === 'chat' && <ChatView pulse={pulse} onRefreshPulse={() => void refreshPulse()} onNavigate={navigate} />}
+            {tab === 'chat' && <ChatView key={chatKey} initialHistoryId={historyId} pulse={pulse} onRefreshPulse={() => void refreshPulse()} onNavigate={navigate} />}
             {tab === 'governance' && <GovernanceView initialSub={govSub} onRefreshPulse={() => void refreshPulse()} />}
-            {tab === 'memories' && <MemoryView onRefreshPulse={() => void refreshPulse()} />}
-            {tab === 'connect' && <ConnectView onRefreshPulse={() => void refreshPulse()} />}
+            {tab === 'memories' && <MemoryView key={memoryId ?? "list"} initialMemoryId={memoryId} onRefreshPulse={() => void refreshPulse()} />}
+            {tab === 'connect' && <ConnectView key={connectionSub ?? "agents"} initialSub={connectionSub} onRefreshPulse={() => void refreshPulse()} />}
           </>
         )}
       </main>
 
-      {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} onRefreshPulse={() => void refreshPulse()} />}
+      {onboardingProfile && <dialog className="modal command-dialog" aria-label="先认识一下你" ref={profileDialog} onCancel={() => setOnboardingProfile(false)}>
+        <h2 className="title-lg">先认识一下你</h2>
+        <p className="muted">可选。将你的回答写入新资料库的 me.md。</p>
+        {([['identity','你是谁'],['work','最近在做什么'],['preference','希望 AI 怎样与你交流']] as const).map(([field, label]) =>
+          <label className="col" key={field}>{label}<textarea className="input" value={intro[field]} maxLength={1000} onChange={(event) => setIntro({ ...intro, [field]: event.target.value })}/></label>)}
+        {err && <p role="alert">{err}</p>}
+        <div className="row">
+          <button className="btn pri" disabled={busyInit || !Object.values(intro).some((value) => value.trim())} onClick={() => void (async () => {
+            setBusyInit(true);
+            setErr('');
+            try {
+              await rpc('saveDoc', { name: 'me', content: '# 关于我\n\n' + Object.values(intro).map((value) => value.trim()).filter(Boolean).join('\n\n') + '\n' });
+              setOnboardingProfile(false);
+            } catch (error) { setErr(String(error)); }
+            finally { setBusyInit(false); }
+          })()}>保存并继续</button>
+          <button className="btn" disabled={busyInit} onClick={() => setOnboardingProfile(false)}>跳过</button>
+        </div>
+      </dialog>}
+      {searchOpen && <dialog className="modal command-dialog" aria-label="搜索" ref={searchDialog} onCancel={() => setSearchOpen(false)} onClose={() => setSearchOpen(false)}>
+        <form className="between" method="dialog"><strong>搜索记忆或跳转功能</strong><button className="btn sm">关闭</button></form>
+        <input className="input" aria-label="搜索关键词" autoFocus value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || !['ArrowDown','Enter'].includes(event.key)) return;
+          const first = searchDialog.current?.querySelector<HTMLButtonElement>('.nav-btn');
+          if (!first) return;
+          event.preventDefault();
+          if (event.key === 'Enter') first.click();
+          else first.focus();
+        }}/>
+        <div className="col" onKeyDown={(event) => {
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+          const buttons = Array.from(event.currentTarget.querySelectorAll('button'));
+          const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+          if (index < 0) return;
+          event.preventDefault();
+          if (event.key === 'ArrowUp' && index === 0) searchDialog.current?.querySelector('input')?.focus();
+          else buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+        }}>
+          {pages.filter(([, label]) => label.includes(search)).map(([id, label]) => <button className="nav-btn" key={id} onClick={() => { setSearchOpen(false); navigate(id); }}>{label}</button>)}
+          {results.map((item) => <button key={item.id} className="nav-btn" onClick={() => { setSearchOpen(false); setMemoryId(item.id); navigate('memories'); }}>{item.title}</button>)}
+        </div>
+      </dialog>}
     </div>
   );
 }

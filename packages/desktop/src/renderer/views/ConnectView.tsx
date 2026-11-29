@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { VISIBILITY_LABELS, copyText, fmtTime, rpc } from '../api';
 
 interface ConnectViewProps {
+  initialSub?: string;
   onRefreshPulse: () => void;
 }
 
@@ -12,8 +13,8 @@ const STATE_PILL: Record<string, { text: string; cls: string }> = {
   'not-connected': { text: '未接入', cls: 'muted' },
 };
 
-export function ConnectView({ onRefreshPulse }: ConnectViewProps) {
-  const [subTab, setSubTab] = useState<'agents' | 'connector' | 'sources'>('agents');
+export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
+  const [subTab, setSubTab] = useState<'agents' | 'connector' | 'sources'>(initialSub === 'sources' ? 'sources' : 'agents');
   const [agents, setAgents] = useState<any>(null);
   const [connector, setConnector] = useState<any>(null);
   const [sources, setSources] = useState<any>(null);
@@ -32,7 +33,6 @@ export function ConnectView({ onRefreshPulse }: ConnectViewProps) {
   const [cfToken, setCfToken] = useState('');
   const [cfUrl, setCfUrl] = useState('');
   const [tokenLabel, setTokenLabel] = useState('claude-ai');
-  const [newToken, setNewToken] = useState('');
   const [proxyUpstream, setProxyUpstream] = useState('https://api.openai.com/v1');
   const [proxyClient, setProxyClient] = useState('proxy-app');
   const [proxyInject, setProxyInject] = useState(false);
@@ -200,7 +200,7 @@ export function ConnectView({ onRefreshPulse }: ConnectViewProps) {
       <div className="page-wrap">
         <div className="between">
           <div>
-            <h2 className="title-lg">连接 · AI 工具、网页端 Connector 与来源</h2>
+            <div className="eyebrow">CONNECTIONS</div><h1 className="title-lg">连接</h1>
             <div className="muted">一键检测本机 AI 工具并管理通道与权限；将本机记忆安全提供给 Claude / ChatGPT 网页端。</div>
           </div>
           <div className="tabs">
@@ -410,22 +410,9 @@ export function ConnectView({ onRefreshPulse }: ConnectViewProps) {
                 <button
                   className="btn pri sm"
                   disabled={busy || !tokenLabel.trim()}
-                  onClick={() => void runConnAction('已生成个人 Bearer Token', async () => {
-                    const res = await rpc<any>('createConnectorToken', tokenLabel.trim());
-                    setNewToken(res.token);
-                    return res;
-                  })}
-                >签发 Token</button>
+                  onClick={() => void runConnAction('已签发 Token 并复制到系统剪贴板', () => rpc('createConnectorToken', tokenLabel.trim()))}
+                >签发并复制 Token</button>
               </div>
-              {newToken && (
-                <div className="card-flat between">
-                  <div className="col" style={{ gap: 2 }}>
-                    <span className="pill warn">请立即复制（只完整显示这一次）</span>
-                    <code>{newToken}</code>
-                  </div>
-                  <button className="btn sm" onClick={() => void copyText(newToken).then(() => setNotice('已复制新 Token'))}>复制 Token</button>
-                </div>
-              )}
               {(connector.tokens ?? []).length > 0 && (
                 <div className="col">
                   {connector.tokens.map((t: any) => (

@@ -2,11 +2,23 @@ import { useEffect, useState } from 'react';
 import { rpc } from '../api';
 
 interface SettingsModalProps {
+  theme: string;
+  onTheme: (theme: string) => void;
   onClose: () => void;
   onRefreshPulse: () => void;
 }
 
-export function SettingsModal({ onClose, onRefreshPulse }: SettingsModalProps) {
+export function SettingsModal({ onClose, onRefreshPulse, theme, onTheme }: SettingsModalProps) {
+  const [tab, setTab] = useState('模型与向量');
+  const [reading, setReading] = useState(() => localStorage.getItem('zhiwo-reading') || 'serif');
+  const [size, setSize] = useState(() => localStorage.getItem('zhiwo-reading-size') || '19');
+  useEffect(() => {
+    const style = document.documentElement.style;
+    style.setProperty('--reading-font', reading === 'sans' ? 'var(--sans)' : 'var(--serif)');
+    style.setProperty('--reading-size', size + 'px');
+    localStorage.setItem('zhiwo-reading', reading);
+    localStorage.setItem('zhiwo-reading-size', size);
+  }, [reading, size]);
   const [data, setData] = useState<any>(null);
   const [status, setStatus] = useState<string>('');
   const [err, setErr] = useState<string>('');
@@ -70,19 +82,21 @@ export function SettingsModal({ onClose, onRefreshPulse }: SettingsModalProps) {
   };
 
   return (
-    <div className="overlay center" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+    <div className="content-scroll">
+      <div className="page-wrap">
         <div className="between">
           <div>
-            <h2 className="title-lg">设置 · 模型、同步与资料库</h2>
+            <div className="eyebrow">PREFERENCES</div><h1 className="title-lg">设置</h1>
             <div className="muted">API Key 仅保存在本机 .zhiwo/.env（权限 0600），界面只显示脱敏尾号。</div>
           </div>
-          <button className="btn" onClick={onClose}>关闭</button>
+          <button className="btn" onClick={onClose}>返回</button>
         </div>
 
         {status && <div className="pill ok">{status}</div>}
         {err && <div className="pill bad">{err}</div>}
 
+        <div className="tabs">{['模型与向量','跨设备同步','资料库与桌面','外观'].map((label) => <button className={`tab-btn ${tab === label ? 'active' : ''}`} aria-pressed={tab === label} key={label} onClick={() => setTab(label)}>{label}</button>)}</div>
+        {tab === '模型与向量' && <div className="grid-2">
         <div className="card-flat col">
           <div className="between">
             <strong>对话与提炼模型（LLM）</strong>
@@ -209,7 +223,8 @@ export function SettingsModal({ onClose, onRefreshPulse }: SettingsModalProps) {
           </div>
         </div>
 
-        <div className="card-flat col">
+        </div>}
+        {tab === '跨设备同步' && <div className="card-flat col">
           <div className="between">
             <strong>云端同步与自托管节点（zhiwo sync）</strong>
             <span className="muted">同时作为方式 B：给 Claude / ChatGPT 网页提供全天候云端 Connector</span>
@@ -258,7 +273,8 @@ export function SettingsModal({ onClose, onRefreshPulse }: SettingsModalProps) {
           </div>
         </div>
 
-        <div className="card-flat col">
+}
+        {tab === '资料库与桌面' && <div className="card-flat col">
           <strong>资料库、CLI 与桌面行为</strong>
           <div className="between">
             <span className="muted">当前资料库：{data?.vaultRoot ?? '...'}</span>
@@ -316,6 +332,13 @@ export function SettingsModal({ onClose, onRefreshPulse }: SettingsModalProps) {
             </div>
           )}
         </div>
+}
+        {tab === '外观' && <div className="card-flat col">
+          <label className="col">主题<select className="input" value={theme} onChange={(e) => onTheme(e.target.value)}><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+          <label className="col">阅读字体<select className="input" value={reading} onChange={(e) => setReading(e.target.value)}><option value="serif">思源宋体 / Lora</option><option value="sans">无衬线</option></select></label>
+          <label className="col">阅读字号<select className="input" value={size} onChange={(e) => setSize(e.target.value)}>{[16,19,22,25].map((n) => <option key={n} value={n}>{n} px</option>)}</select></label>
+          <p className="msg-assistant">从你的记忆出发，继续未完成的思考。</p>
+        </div>}
       </div>
     </div>
   );

@@ -2,10 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { FACET_LABELS, PROFICIENCY_LABELS, VISIBILITY_LABELS, fmtTime, rpc } from '../api';
 
 interface MemoryViewProps {
+  initialMemoryId?: string;
   onRefreshPulse: () => void;
 }
 
-export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
+export function MemoryView({ initialMemoryId, onRefreshPulse }: MemoryViewProps) {
   const [subTab, setSubTab] = useState<'portrait' | 'journal' | 'timeline'>('portrait');
   const [spaces, setSpaces] = useState<string[]>(['personal', 'work']);
   const [space, setSpace] = useState('');
@@ -131,6 +132,8 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
     }
   };
 
+  useEffect(() => { if (initialMemoryId) void openDetail(initialMemoryId); }, [initialMemoryId]);
+
   const runMemAction = async (msg: string, fn: () => Promise<any>) => {
     setBusy(true);
     setErr('');
@@ -157,7 +160,7 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
       <div className="page-wrap">
         <div className="between">
           <div>
-            <h2 className="title-lg">记忆 · 画像与时间流</h2>
+            <div className="eyebrow">MEMORY</div><h1 className="title-lg">记忆</h1>
             <div className="muted">编辑个人档案、管理实体/技能/语言风格，查看 L1 每日经历视图，或检索任意一天的记忆版本。</div>
           </div>
           <div className="row">

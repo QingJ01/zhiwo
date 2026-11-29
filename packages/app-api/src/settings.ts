@@ -29,7 +29,7 @@ export async function getSettings(hooks: AppRuntimeHooks) {
 
   return {
     vaultRoot: root,
-    prefs,
+    prefs: { closeToTray: prefs.closeToTray, launchAtLogin: prefs.launchAtLogin },
     health,
     llm: {
       configured: isLlmConfigured(),
@@ -131,8 +131,8 @@ export async function testModelConnection(hooks: AppRuntimeHooks, opts: { kind: 
 }
 
 export async function saveAppPreferences(hooks: AppRuntimeHooks, patch: Record<string, unknown>) {
-  if (!hooks.saveAppPrefs) return patch;
-  return hooks.saveAppPrefs(patch);
+  await hooks.saveAppPrefs?.(patch);
+  return { ok: true };
 }
 
 export async function runVaultSync(
