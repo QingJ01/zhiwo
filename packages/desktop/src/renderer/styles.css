@@ -533,3 +533,36 @@ body{line-height:1.65}
 .connection-page .agent-row .col{gap:4px}
 @media(max-width:1050px){.subshell{grid-template-columns:132px minmax(0,1fr);gap:22px}}
 @media(max-width:860px){.subshell{grid-template-columns:minmax(0,1fr);gap:22px}.subnav{position:static;flex-direction:row;overflow:auto;padding-bottom:5px}.subnav-btn{flex:none;padding:7px 9px}.subnav-btn svg{display:none}.subbody{max-width:none}}
+
+.brand h1 .wordmark{width:96px;height:32px;display:block;color:var(--text);stroke:none;overflow:visible}
+.brand{height:47px;display:flex;align-items:center;gap:10px;padding:0 13px;margin-bottom:16px}
+.brand small{font-size:10px;color:var(--muted);margin-left:3px;letter-spacing:.11em}
+.personal-space{width:100%;margin-top:4px;padding:8px 10px;text-align:left;border:0;border-radius:8px;background:transparent;cursor:pointer}
+.personal-space:hover{background:var(--hover)}
+.personal-space[aria-current=location]{background:var(--selected);color:var(--text)}
+.personal-space:active{transform:scale(.98)}
+@media(max-width:850px){.brand{padding:0;justify-content:center}.brand h1 .wordmark{width:44px;height:auto}.personal-space{display:flex;justify-content:center;padding:6px 0}.personal-space span:last-child{display:none}}
+
+/* Latest personal prototype: compact ingestion and lookup, details in drawers. */
+.plainlist{border-top:1px solid var(--border)}
+.connection-page .compactdrop{display:flex;align-items:center;text-align:left;padding:16px;gap:14px;flex-wrap:wrap}
+.compactdrop>div{flex:1;min-width:120px}
+.compactdrop svg{width:22px;height:22px;margin:0;flex:none}
+.compactdrop p{margin:0}
+.chat-body{padding:12px 40px 16px}
+.page-wrap{min-width:0}
+.modal{width:min(640px,94vw);max-height:78vh;border-radius:15px;padding:20px 24px}
+@media(max-width:1050px){.topbar{padding-inline:23px}.chat-body{padding-inline:25px}}
+@media(max-width:850px){.topbar{padding-inline:17px}.chat-body,.chat-compose{padding-inline:15px}.compactdrop{gap:10px}}
+
+.sidebar > .btn{margin-top:-8px}
+.sidebar .sidebar-search{margin-bottom:0}
+.sidebar .workspace-label{margin-top:10px}
+.sidebar kbd{border:0;padding:0 1px;font:11px var(--sans);color:var(--muted)}
+.personal-space>span:last-child{flex:1}
+.personal-space:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.connection-page .quiet-section .title-md{margin-block:0 12px}
+
+.connection-page .compactdrop{border-color:var(--muted);background:transparent}
+.connection-page .compactdrop + .quiet-section{margin-top:20px}
+.connection-page .innerhead:has(+ .compactdrop){margin-bottom:7px}

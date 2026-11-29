@@ -9,6 +9,8 @@ import { _electron, chromium } from 'playwright';
 const desktop = fileURLToPath(new URL('..', import.meta.url));
 const output = resolve(process.argv[2] || 'artifacts/desktop-v4');
 const reference = process.argv[3];
+const displayScale = Number(process.argv[5]) || undefined;
+const screenshots = [];
 const temp = await mkdtemp(join(tmpdir(), 'zhiwo-ui-v4-'));
 const profile = join(temp, 'profile');
 const vault = join(temp, 'vault');
@@ -22,7 +24,7 @@ try {
 app = await _electron.launch({
   executablePath: process.env.ZHIWO_ELECTRON_EXE || undefined,
   cwd: desktop,
-  args: [...(process.argv[4] === 'packaged' ? [] : ['.']), '--user-data-dir=' + profile],
+  args: [...(process.argv[4] === 'packaged' ? [] : ['.']), '--user-data-dir=' + profile, ...(displayScale ? ['--force-device-scale-factor=' + displayScale] : [])],
   env: { ...clean, ZHIWO_DESKTOP_HEADLESS: '1', ZHIWO_HOME: vault, HOME: temp, USERPROFILE: temp },
 });
   const page = await app.firstWindow();
@@ -68,6 +70,18 @@ app = await _electron.launch({
     await page.screenshot({ scale: "css", path: join(output, '0' + i + '-page.png'), animations: 'disabled' });
   }
   await button('记忆').click();
+  await page.getByRole('textbox', { name: '搜索记忆' }).fill('临时搜索');
+  await button('筛选').click();
+  await page.getByLabel('历史日期').fill('2026-01-01');
+  await button('个人空间').click();
+  await page.getByText('当前空间 · 个人空间', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('textbox', { name: '搜索记忆' }).inputValue(), '');
+  assert.equal(await button('个人空间').getAttribute('aria-current'), 'location');
+  assert.equal(await page.getByRole('button', { name: '全部记忆' }).getAttribute('aria-current'), 'page');
+  await button('筛选').click();
+  assert.equal(await page.getByLabel('历史日期').inputValue(), '');
+  assert.equal(await page.getByLabel('记忆空间').inputValue(), 'personal');
+  await button('记忆').click();
   await button('个人手稿').first().click();
   assert.equal(await page.getByRole('textbox').count(), 1);
   await page.getByRole('button', { name: /^me\.md/ }).click();
@@ -89,7 +103,24 @@ app = await _electron.launch({
   await page.getByText(/1 段对话/).first().waitFor();
   assert.equal(await button('开始导入').isEnabled(), true);
   await page.screenshot({ scale: 'css', path: join(output, '08-import-preview.png'), animations: 'disabled' });
+  await button('开始导入').click();
+  await page.getByRole('dialog', { name: '导入历史对话' }).getByText('后台导入任务已启动', { exact: true }).waitFor();
   await page.getByRole('dialog', { name: '导入历史对话' }).getByRole('button', { name: '关闭', exact: true }).click();
+  await button('连接').click();
+  await button('本机工具').click();
+  await button('数据来源').click();
+  await page.getByRole('button', { name: /Test archive/ }).first().waitFor();
+  await win.evaluate((window) => window.setContentSize(1000, 760));
+  await page.waitForFunction(() => Math.abs(innerWidth - 1000) <= 2);
+  await page.screenshot({ scale:'css', path:join(output,'actual-sources.png'),animations:'disabled' });
+  await page.getByRole('button', { name: /Test archive/ }).first().click();
+  const sourceDetail = page.getByRole('dialog', { name: 'Test archive' });
+  await sourceDetail.getByLabel('仅本地模型').waitFor();
+  await sourceDetail.getByText('查看原文', { exact: true }).click();
+  await sourceDetail.getByText('Synthetic import question', { exact: true }).waitFor();
+  await page.screenshot({ scale:'css', path:join(output,'actual-source-detail.png'),animations:'disabled' });
+  await page.keyboard.press('Escape');
+
   await button('设置').click();
   await button('外观').click();
   await page.getByRole('combobox', { name: /^主题/ }).selectOption('dark');
@@ -102,6 +133,30 @@ app = await _electron.launch({
   await page.getByRole('navigation', { name: '页面分类' }).waitFor();
   assert.equal(await page.locator('.subnav').evaluate((nav) => getComputedStyle(nav).flexDirection), 'row');
   await page.screenshot({ scale: 'css', path: join(output, '11-settings-narrow.png'), animations: 'disabled' });
+  await page.keyboard.press('Control+n');
+  await heading('今天，想聊点什么？').waitFor();
+  if (displayScale) assert.ok(Math.abs(await page.evaluate(() => devicePixelRatio) - displayScale) < 0.02);
+  if (reference) for (const width of [760, 1000, 1440]) {
+    await win.evaluate((window, value) => { window.setMinimumSize(1, 1); window.setContentSize(value, 760); }, width);
+    await page.waitForFunction((value) => Math.abs(innerWidth - value) <= 2, width);
+    const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate((value) => { localStorage.setItem('zhiwo-theme', value); }, theme);
+      await page.reload();
+      await heading('今天，想聊点什么？').waitFor();
+      for (const [name, id] of [['对话','chat'],['治理与观测','governance'],['记忆','memory'],['连接','connect'],['设置','settings']]) {
+        await button(name).click();
+        await heading(id === 'chat' ? '今天，想聊点什么？' : name).waitFor();
+        await page.evaluate(async () => { await document.fonts.ready; });
+        const overflow = await page.evaluate(() => [...document.querySelectorAll('.main-area,.subbody,.content-scroll')]
+          .some((node) => node.clientWidth > 0 && node.scrollWidth > node.clientWidth + 2));
+        assert.equal(overflow, false, name + ' overflow at ' + width + ' / ' + theme);
+        const key = width + '-' + theme + '-' + id;
+        await page.screenshot({ scale:'css', path:join(output,'actual-' + key + '.png'),animations:'disabled' });
+        screenshots.push({ viewport, theme, name, key });
+      }
+    }
+  }
   await page.keyboard.press('Control+n');
   await heading('今天，想聊点什么？').waitFor();
   const overlap = await page.evaluate(() => {
@@ -165,6 +220,21 @@ if (reference) {
     const page = await browser.newPage({ viewport: { width: 1120, height: 720 }, colorScheme: 'light' });
     await page.route(/^https?:/, (route) => route.abort());
     await page.goto(pathToFileURL(resolve(reference)).href);
+    for (const { viewport, theme, name, key } of screenshots) {
+      await page.setViewportSize(viewport);
+      await page.evaluate((value) => document.body.classList.toggle('dark', value === 'dark'), theme);
+      const target = page.locator('aside button').filter({ hasText: name }).first();
+      await target.evaluate((element) => element.click());
+      await page.screenshot({ scale:'css', path:join(output,'reference-' + key + '.png'),animations:'disabled' });
+    }
+    const base = screenshots.find((shot) => shot.key === '1000-light-connect');
+    if (base) {
+      await page.setViewportSize(base.viewport);
+      await page.evaluate(() => { document.body.classList.remove('dark'); window.go('connect', 'sources'); });
+      await page.screenshot({ scale:'css', path:join(output,'reference-sources.png'),animations:'disabled' });
+    }
+    await page.setViewportSize({ width:1120, height:720 });
+    await page.evaluate(() => document.body.classList.remove('dark'));
     for (const [i, name] of [[1, '对话'], [2, '治理与观测'], [3, '记忆'], [4, '连接'], [5, '设置']]) {
       const nav = page.locator('aside button').filter({ hasText: name }).first();
       if (await nav.count()) await nav.click();

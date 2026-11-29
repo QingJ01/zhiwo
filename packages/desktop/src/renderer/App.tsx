@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Wordmark } from './Wordmark';
 import { Icon } from './Icon';
 import { rpc } from './api';
 import { ChatView } from './views/ChatView';
@@ -21,6 +22,8 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [results, setResults] = useState<{ id: string; title: string }[]>([]);
+  const [personalEntry, setPersonalEntry] = useState(0);
+  const [memorySpace, setMemorySpace] = useState("");
   const [memoryId, setMemoryId] = useState<string>();
   const [theme, setTheme] = useState(() => localStorage.getItem('zhiwo-theme') || 'system');
   const searchDialog = useRef<HTMLDialogElement>(null);
@@ -160,13 +163,13 @@ export default function App() {
   return (
     <div className="shell">
       <aside className="sidebar">
-        <div className="brand"><h1>zhiwo</h1><small>知我</small></div>
+        <div className="brand"><h1 aria-label="zhiwo"><Wordmark/></h1><small>知我</small></div>
         <button className="nav-btn btn" aria-label="新对话" onClick={newChat}><span><Icon name="plus"/><span className="nav-label">新对话</span></span><kbd>Ctrl N</kbd></button>
         <button className="nav-btn sidebar-search" aria-label="搜索" onClick={() => { setSearch(''); setSearchOpen(true); }}><span><Icon name="search"/><span className="nav-label">搜索</span></span><kbd>Ctrl K</kbd></button>
         <div className="sidebar-label workspace-label">工作空间</div>
         <nav className="nav-list" aria-label="主导航">
           {pages.map(([id, label, icon]) => <button key={id} aria-label={label} aria-current={!settingsOpen && tab === id ? 'page' : undefined}
-            className={`nav-btn ${!settingsOpen && tab === id ? 'active' : ''}`} onClick={() => { setSettingsOpen(false); setMemoryId(undefined); navigate(id, id === 'governance' ? 'inbox' : undefined); }}>
+            className={`nav-btn ${!settingsOpen && tab === id ? 'active' : ''}`} onClick={() => { setSettingsOpen(false); setMemoryId(undefined); if (id === 'memories') setPersonalEntry(0); navigate(id, id === 'governance' ? 'inbox' : undefined); }}>
             <span><Icon name={icon}/><span className="nav-label">{label}</span></span>
             {id === 'governance' && warnings > 0 && <span className="badge">{warnings}</span>}
             {id === 'connect' && (pulse?.outdatedTools?.length || oauthRequests.length) > 0 && <span className="badge">{(pulse?.outdatedTools?.length ?? 0) + oauthRequests.length}</span>}
@@ -175,7 +178,11 @@ export default function App() {
         <div className="sidebar-label">最近对话</div>
         <div className="sidebar-recents">{recents.slice(0, 20).map((item) => <button className={`nav-btn ${historyId === item.id ? 'active' : ''}`} key={item.id}
           onClick={() => { setSettingsOpen(false); setHistoryId(item.id); setChatKey((value) => value + 1); navigate('chat'); }}>{item.title || item.id}</button>)}</div>
-        <div className="sidebar-foot"><button className={`nav-btn ${settingsOpen ? 'active' : ''}`} aria-label="设置" onClick={() => setSettingsOpen(true)}><span><Icon name="settings"/><span className="nav-label">设置</span></span></button><div className="personal-space"><span aria-hidden="true">知</span><span>个人空间</span></div></div>
+        <div className="sidebar-foot"><button className={`nav-btn ${settingsOpen ? 'active' : ''}`} aria-label="设置" onClick={() => setSettingsOpen(true)}><span><Icon name="settings"/><span className="nav-label">设置</span></span></button><button type="button" className="personal-space" aria-label="个人空间" aria-current={!settingsOpen && tab === 'memories' && memorySpace === 'personal' ? 'location' : undefined} onClick={() => {
+          setMemoryId(undefined);
+          setPersonalEntry((value) => value + 1);
+          navigate('memories');
+        }}><span aria-hidden="true">知</span><span>个人空间</span></button></div>
       </aside>
 
       <main className="main-area">
@@ -250,7 +257,7 @@ export default function App() {
           <>
             {tab === 'chat' && <ChatView key={chatKey} initialHistoryId={historyId} pulse={pulse} onRefreshPulse={() => void refreshPulse()} onNavigate={navigate} />}
             {tab === 'governance' && <GovernanceView initialSub={govSub} onRefreshPulse={() => void refreshPulse()} />}
-            {tab === 'memories' && <MemoryView key={memoryId ?? "list"} initialMemoryId={memoryId} onRefreshPulse={() => void refreshPulse()} />}
+            {tab === 'memories' && <MemoryView key={memoryId ?? "list:" + personalEntry} initialMemoryId={memoryId} initialSpace={personalEntry && !memoryId ? "personal" : undefined} onSpaceChange={setMemorySpace} onRefreshPulse={() => void refreshPulse()} />}
             {tab === 'connect' && <ConnectView key={connectionSub ?? "agents"} initialSub={connectionSub} onRefreshPulse={() => void refreshPulse()} />}
           </>
         )}
@@ -295,7 +302,7 @@ export default function App() {
           else buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
         }}>
           {pages.filter(([, label]) => label.includes(search)).map(([id, label]) => <button className="nav-btn" key={id} onClick={() => { setSearchOpen(false); navigate(id); }}>{label}</button>)}
-          {results.map((item) => <button key={item.id} className="nav-btn" onClick={() => { setSearchOpen(false); setMemoryId(item.id); navigate('memories'); }}>{item.title}</button>)}
+          {results.map((item) => <button key={item.id} className="nav-btn" onClick={() => { setSearchOpen(false); setPersonalEntry(0); setMemoryId(item.id); navigate('memories'); }}>{item.title}</button>)}
         </div>
       </dialog>}
     </div>

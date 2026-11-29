@@ -5,6 +5,8 @@ import { FACET_LABELS, PROFICIENCY_LABELS, VISIBILITY_LABELS, fmtTime, rpc } fro
 
 interface MemoryViewProps {
   initialMemoryId?: string;
+  initialSpace?: string;
+  onSpaceChange: (space: string) => void;
   onRefreshPulse: () => void;
 }
 
@@ -15,13 +17,14 @@ const categories = [
 ] as const;
 type Category = typeof categories[number][0];
 
-export function MemoryView({ initialMemoryId, onRefreshPulse }: MemoryViewProps) {
-  const [subTab, setSubTab] = useState<Category>(initialMemoryId ? 'timeline' : 'overview');
+export function MemoryView({ initialMemoryId, initialSpace, onSpaceChange, onRefreshPulse }: MemoryViewProps) {
+  const [subTab, setSubTab] = useState<Category>((initialMemoryId || initialSpace) ? 'timeline' : 'overview');
   const [facetSheet, setFacetSheet] = useState<string>();
   const [docOpen, setDocOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [spaces, setSpaces] = useState<string[]>(['personal', 'work']);
-  const [space, setSpace] = useState('');
+  const [space, setSpace] = useState(initialSpace ?? '');
+  useEffect(() => { onSpaceChange(space); }, [space, onSpaceChange]);
   const [facet, setFacet] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [query, setQuery] = useState('');
@@ -182,8 +185,9 @@ export function MemoryView({ initialMemoryId, onRefreshPulse }: MemoryViewProps)
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) setSubTab('timeline'); }}/></label>
           <button className="btn sm" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}><Icon name="settings" size={15}/> 筛选</button>
         </div>
+        {space && <div className="row filter-line"><span className="pill" role="status">当前空间 · {space === "personal" ? "个人空间" : space}</span><button className="btn sm quiet" onClick={() => setSpace("")}>清除空间筛选</button></div>}
         {filtersOpen && <div className="row filter-line">
-          <select className="input" value={space} onChange={(e) => { setSpace(e.target.value); setSubTab('timeline'); }}>
+          <select className="input" aria-label="记忆空间" value={space} onChange={(e) => { setSpace(e.target.value); setSubTab('timeline'); }}>
             <option value="">全部空间</option>
             {spaces.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
@@ -191,6 +195,7 @@ export function MemoryView({ initialMemoryId, onRefreshPulse }: MemoryViewProps)
             <span className="muted">📅 那天</span>
             <input
               type="date"
+              aria-label="历史日期"
               className="input"
               value={asOf}
               onChange={(e) => { setAsOf(e.target.value); setSubTab('timeline'); }}

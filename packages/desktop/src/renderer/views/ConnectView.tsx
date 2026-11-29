@@ -17,6 +17,7 @@ const STATE_PILL: Record<string, { text: string; cls: string }> = {
 
 export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
   const [subTab, setSubTab] = useState<'agents' | 'connector' | 'sources'>(initialSub === 'sources' ? 'sources' : 'agents');
+  const [sourceOptions, setSourceOptions] = useState(false);
   const [sheet, setSheet] = useState<string>();
   const [agents, setAgents] = useState<any>(null);
   const [connector, setConnector] = useState<any>(null);
@@ -235,12 +236,12 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
       <div className="page-wrap connection-page">
         <div className="between">
           <div>
-            <div className="eyebrow">CONNECTIONS</div><h1 className="title-lg">连接</h1>
+            <h1 className="title-lg">连接</h1>
             <div className="muted">让每一个 AI 工具，在你允许的范围内了解你。</div>
           </div>
           <div className="tabs">
-            <button className={`tab-btn ${subTab === 'agents' ? 'active' : ''}`} onClick={() => { setSheet(undefined); setSubTab('agents'); }}>本机工具</button>
-            <button className={`tab-btn ${subTab === 'connector' ? 'active' : ''}`} onClick={() => { setSheet(undefined); setSubTab('connector'); }}>网页与手机</button>
+            <button className={`tab-btn ${subTab === 'agents' ? 'active' : ''}`} onClick={() => { setSourceOptions(false); setSheet(undefined); setSubTab('agents'); }}>本机工具</button>
+            <button className={`tab-btn ${subTab === 'connector' ? 'active' : ''}`} onClick={() => { setSourceOptions(false); setSheet(undefined); setSubTab('connector'); }}>网页与手机</button>
             <button className={`tab-btn ${subTab === 'sources' ? 'active' : ''}`} onClick={() => { setSheet(undefined); setSubTab('sources'); }}>数据来源</button>
           </div>
         </div>
@@ -517,9 +518,28 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
         )}
 
         {subTab === 'sources' && (
-          <><InnerTitle title="数据来源" description="导入历史对话，管理采集范围与隐私。"/>
-            <div className="grid-3">
-              <Entry title="历史回填" hint="扫描本机客户端之前的会话" icon="clock" onOpen={() => setSheet("backfill")}/>
+          <><InnerTitle title="数据来源" description="导入历史对话，管理采集范围与隐私。" action={<button className="btn sm quiet" onClick={() => setSourceOptions(true)}><Icon name="settings" size={15}/> 采集与导出</button>}/>
+            <div className="import-drop compactdrop" onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }}
+                  onDrop={(event) => { event.preventDefault(); importFile(event.dataTransfer.files[0]); }}>
+                  <Icon name="upload" size={22}/><div><strong>导入历史对话</strong><p className="muted">拖入导出包，或选择文件</p></div>
+                  <label className="btn import-picker">选择导出包<input type="file" aria-label="选择导出包" onChange={(event) => { importFile(event.target.files?.[0]); event.target.value = ''; }}/></label>
+                </div>
+            {sourceOptions && !sheet && <Drawer title="采集与导出" onClose={() => setSourceOptions(false)}>
+              <div className="plainlist">
+                {([
+                  ['backfill','历史回填','扫描本机客户端之前的会话','clock'],
+                  ['archive','导入设置','选择目录、识别格式与来源隐私','upload'],
+                  ['digest','整理与内化','按输入预算提炼','layers'],
+                  ['record-import','记忆与规则导入','本地文件与项目规则','book'],
+                  ['doc-import','文档与知识库导入','飞书、Notion 及 Obsidian','file'],
+                  ['feishu','飞书同步','连接与增量拉取','sync'],
+                  ['watch','自动监视','导出目录和增量导入规则','eye'],
+                ] as const).map(([id,title,hint,icon]) => <Entry key={id} title={title} hint={hint} icon={icon} onOpen={() => setSheet(id)}/>)}
+                <Entry title="同步导出与代理" hint="静态导出、代理和连接设置" icon="link" onOpen={() => { setSourceOptions(false); setSubTab('connector'); setSheet('tokens'); }}/>
+              </div>
+            </Drawer>}
+            <>
+
               {sheet === "backfill" && <Drawer notice={notice} error={err} title="历史回填" onClose={() => setSheet(undefined)}>
               <div className="detail-fields">
                 <strong>本机历史会话回填</strong>
@@ -547,13 +567,7 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
               </Drawer>}
 
               <div className="detail-fields">
-                <div className="import-drop" onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }}
-                  onDrop={(event) => { event.preventDefault(); importFile(event.dataTransfer.files[0]); }}>
-                  <Icon name="upload" size={25}/><strong>拖入你的历史对话导出包</strong>
-                  <span className="muted">选择文件后先预览，确认后再导入。</span>
-                  <label className="btn import-picker">选择导出包<input type="file" aria-label="选择导出包" onChange={(event) => { importFile(event.target.files?.[0]); event.target.value = ''; }}/></label>
-                </div>
-                <Entry icon="upload" title="导入设置" hint="选择目录、识别格式或调整来源隐私" onOpen={() => setSheet('archive')}/>
+
                 {sheet === 'archive' && <Drawer notice={notice} error={err} title="导入历史对话" onClose={() => setSheet(undefined)}>
                   <div className="detail-fields">
                 <div className="row">
@@ -605,7 +619,6 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
                 </Drawer>}
               </div>
 
-              <Entry title="整理与内化" hint="预览后按输入预算提炼" icon="layers" onOpen={() => setSheet("digest")}/>
               {sheet === "digest" && <Drawer notice={notice} error={err} title="整理与内化" onClose={() => setSheet(undefined)}>
               <div className="detail-fields">
                 <strong>高价值会话深度内化（Internalize）</strong>
@@ -629,10 +642,7 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
                 {intPreview && <div className="muted">选中 {intPreview.selected?.length ?? 0} 段 · 约 {intPreview.tokens ?? 0} tokens</div>}
               </div>
               </Drawer>}
-            </div>
 
-            <div className="grid-2">
-              <Entry title="记忆与规则导入" hint="管理本地文件和项目规则" icon="book" onOpen={() => setSheet("record-import")}/>
               {sheet === "record-import" && <Drawer notice={notice} error={err} title="记忆与规则导入" onClose={() => setSheet(undefined)}>
               <div className="detail-fields">
                 <strong>已存记忆与 AI 项目规则导入</strong>
@@ -699,7 +709,6 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
               </div>
               </Drawer>}
 
-              <Entry title="文档与知识库导入" hint="飞书、Notion 及 Obsidian" icon="file" onOpen={() => setSheet("doc-import")}/>
               {sheet === "doc-import" && <Drawer notice={notice} error={err} title="文档与知识库导入" onClose={() => setSheet(undefined)}>
               <div className="detail-fields">
                 <strong>文档与知识库导入（飞书本地 Docx/MD/妙记 · Notion · Obsidian）</strong>
@@ -763,10 +772,7 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
                 )}
               </div>
               </Drawer>}
-            </div>
 
-            <div className="grid-2">
-              <Entry title="飞书同步" hint="连接与增量拉取" icon="sync" onOpen={() => setSheet("feishu")}/>
               {sheet === "feishu" && <Drawer notice={notice} error={err} title="飞书同步" onClose={() => setSheet(undefined)}>
               <div className="detail-fields">
                 <div className="between">
@@ -869,7 +875,6 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
               </div>
               </Drawer>}
 
-              <Entry title="自动监视" hint="导出目录和增量导入规则" icon="eye" onOpen={() => setSheet("watch")}/>
               {sheet === "watch" && <Drawer notice={notice} error={err} title="自动监视" onClose={() => setSheet(undefined)}>
               <div className="detail-fields">
                 <div className="between">
@@ -912,24 +917,28 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
                 </div>
               </div>
               </Drawer>}
-            </div>
+            </>
 
-            <div className="card col">
+            <section className="quiet-section">
               <div className="between">
-                <strong>来源层对话存档（Sources · {sources?.items?.length ?? 0} 份）</strong>
-                <div className="row">
+                <h2 className="title-md">已收录来源</h2>
+                <button className="btn sm quiet" onClick={() => setSheet("source-search")}>原文搜索</button>
+              </div>
+              {sheet === "source-search" && <Drawer notice={notice} error={err} title="原文搜索" onClose={() => setSheet(undefined)}><div className="row">
                   <input
                     className="input"
+                    aria-label="检索来源原文"
                     placeholder="检索原始对话原文…"
                     value={srcQuery}
                     onChange={(e) => setSrcQuery(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter' && srcQuery.trim()) void rpc<any[]>('searchSourceTurns', { query: srcQuery.trim() }).then(setSrcHits); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && srcQuery.trim()) void rpc<any[]>('searchSourceTurns', { query: srcQuery.trim() }).then((hits) => { setSrcHits(hits); setSheet(undefined); }).catch((error) => setErr(String(error))); }}
                   />
-                  <button className="btn sm" onClick={() => { if (srcQuery.trim()) void rpc<any[]>('searchSourceTurns', { query: srcQuery.trim() }).then(setSrcHits); }}>搜原文</button>
+                  <button className="btn sm" onClick={() => { if (srcQuery.trim()) void rpc<any[]>('searchSourceTurns', { query: srcQuery.trim() }).then((hits) => { setSrcHits(hits); setSheet(undefined); }).catch((error) => setErr(String(error))); }}>搜原文</button>
                   {srcHits && <button className="btn sm" onClick={() => setSrcHits(null)}>返回列表</button>}
                 </div>
-              </div>
+              </Drawer>}
 
+              {srcHits && <button className="btn sm quiet" onClick={() => setSrcHits(null)}>返回来源列表</button>}
               {srcHits ? (
                 <div className="col">
                   {srcHits.length === 0 ? <div className="muted">原文中未搜到匹配内容。</div> : srcHits.map((h: any, idx: number) => (
@@ -943,47 +952,14 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
                   ))}
                 </div>
               ) : (
-                <div className="col">
-                  {(sources?.items ?? []).map((env: any) => {
-                    const ref = `${env.client}:${env.id}`;
-                    return (
-                      <div key={ref} className="card-flat between">
-                        <div className="col" style={{ gap: 3 }}>
-                          <div className="row">
-                            <span className="pill">{env.client}</span>
-                            <strong>{env.title || env.id}</strong>
-                            <span className="pill muted">{env.channel}</span>
-                            <span className="pill muted">{env.space}</span>
-                            <span className={`pill ${env.localOnly ? 'warn' : 'muted'}`}>{env.localOnly ? '仅本地模型' : '允许云端'}</span>
-                            <span className="pill muted">{VISIBILITY_LABELS[env.visibility] ?? env.visibility}</span>
-                          </div>
-                          <span className="muted">{ref} · {fmtTime(env.updatedAt)}</span>
-                        </div>
-                        <div className="row">
-                          <button className="btn sm" onClick={() => void rpc('getSourceDetail', ref).then(setSrcDetail)}>看原文</button>
-                          <button
-                            className="btn sm"
-                            onClick={() => void runConnAction('已切换本地/云端处理限制', () => rpc('updateSourceFlags', { ref, localOnly: !env.localOnly }))}
-                          >{env.localOnly ? '允许云端' : '限本地'}</button>
-                          <button
-                            className="btn sm"
-                            onClick={() => void runConnAction('已切换原文分享状态', () => rpc('updateSourceFlags', { ref, share: env.visibility !== 'agents' && env.visibility !== 'public' }))}
-                          >{env.visibility === 'agents' || env.visibility === 'public' ? '取消分享' : '分享原文'}</button>
-                          <button
-                            className="btn sm"
-                            onClick={() => void runConnAction('已切换抽取开关', () => rpc('updateSourceFlags', { ref, extract: !env.extract }))}
-                          >{env.extract ? '暂停抽取' : '参与抽取'}</button>
-                          <button
-                            className="btn danger sm"
-                            onClick={() => void runConnAction(`已移除来源 ${ref}`, () => rpc('removeSource', ref))}
-                          >删除</button>
-                        </div>
-                      </div>
-                    );
-                  })}
+                <div className="plainlist">
+                  {(sources?.items ?? []).map((env: any) => <Entry key={env.client + ':' + env.id} icon="file"
+                    title={env.title || env.id} hint={[env.client, env.localOnly ? '仅本地模型' : '', fmtTime(env.updatedAt)].filter(Boolean).join(' · ')}
+                    onOpen={() => void rpc('getSourceDetail', env.client + ':' + env.id).then(setSrcDetail).catch((error) => setErr(String(error)))}/>)}
+                  {sources && !sources.items?.length && <p className="muted">暂无已收录来源。</p>}
                 </div>
               )}
-            </div>
+            </section>
           </>
         )}
       </div>
@@ -1113,30 +1089,43 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
         </div>
       )}
 
-      {srcDetail && (
-        <div className="overlay" onClick={() => setSrcDetail(null)}>
-          <div className="drawer" onClick={(e) => e.stopPropagation()}>
-            <div className="between">
-              <div>
-                <h3 className="title-md">{srcDetail.title || srcDetail.id}</h3>
-                <div className="muted">{srcDetail.client}:{srcDetail.id} · {srcDetail.space}</div>
-              </div>
-              <button className="btn sm" onClick={() => setSrcDetail(null)}>关闭</button>
-            </div>
-            <div className="col">
-              {(srcDetail.turns ?? []).map((t: any, idx: number) => (
-                <div key={idx} className="card-flat col">
-                  <div className="between">
-                    <strong>{t.role}</strong>
-                    <span className="muted">{fmtTime(t.at)}</span>
-                  </div>
-                  <div style={{ whiteSpace: 'pre-wrap' }}>{t.text}</div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+      {srcDetail && <Drawer title={srcDetail.title || srcDetail.id} notice={notice} error={err} onClose={() => setSrcDetail(null)}>
+        <SourceDetailActions detail={srcDetail} busy={busy} onAction={async (label, action, removed) => {
+          const result = await runConnAction(label, action);
+          if (!result) return;
+          if (removed) setSrcDetail(null);
+          else await rpc('getSourceDetail', srcDetail.client + ':' + srcDetail.id).then(setSrcDetail).catch((error) => setErr(String(error)));
+        }}/>
+        <details className="progressive"><summary>查看原文</summary>
+          {(srcDetail.turns ?? []).map((turn: any, index: number) => <div key={index} className="quiet-section"><strong>{turn.role}</strong>
+            <span className="muted"> {fmtTime(turn.at)}</span><div style={{ whiteSpace: 'pre-wrap' }}>{turn.text}</div></div>)}
+        </details>
+      </Drawer>}
     </div>
   );
+}
+
+function SourceDetailActions({ detail, busy, onAction }: {
+  detail: any; busy: boolean;
+  onAction: (label: string, action: () => Promise<unknown>, removed?: boolean) => Promise<void>;
+}) {
+  const ref = detail.client + ':' + detail.id;
+  const shared = detail.visibility === 'agents' || detail.visibility === 'public';
+  return <div className="detail-fields">
+    <p className="muted">{ref} · {detail.space} · {VISIBILITY_LABELS[detail.visibility] ?? detail.visibility}</p>
+    <label className="switch-row">仅本地模型<input type="checkbox" checked={!!detail.localOnly} disabled={busy} onChange={(event) => {
+      const localOnly = event.target.checked;
+      void onAction('已更新本地处理限制', () => rpc('updateSourceFlags', { ref, localOnly }));
+    }}/></label>
+    <label className="switch-row">允许 AI 查原文<input type="checkbox" checked={shared} disabled={busy} onChange={(event) => {
+      const share = event.target.checked;
+      void onAction('已更新原文分享状态', () => rpc('updateSourceFlags', { ref, share }));
+    }}/></label>
+    <label className="switch-row">参与抽取<input type="checkbox" checked={!!detail.extract} disabled={busy} onChange={(event) => {
+      const extract = event.target.checked;
+      void onAction('已更新抽取设置', () => rpc('updateSourceFlags', { ref, extract }));
+    }}/></label>
+    <details className="progressive"><summary>删除来源</summary><button className="btn danger sm" disabled={busy}
+      onClick={() => void onAction('已移除来源', () => rpc('removeSource', ref), true)}>确认删除</button></details>
+  </div>;
 }
