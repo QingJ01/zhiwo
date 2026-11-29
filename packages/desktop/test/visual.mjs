@@ -67,8 +67,20 @@ app = await _electron.launch({
     await heading(name).waitFor();
     await page.screenshot({ scale: "css", path: join(output, '0' + i + '-page.png'), animations: 'disabled' });
   }
+  await button('记忆').click();
+  await button('个人手稿').first().click();
+  assert.equal(await page.getByRole('textbox').count(), 1);
+  await page.getByRole('button', { name: /^me\.md/ }).click();
+  await page.getByRole('dialog', { name: 'me.md' }).waitFor();
+  await page.screenshot({ scale: 'css', path: join(output, '09-personal-doc.png'), animations: 'disabled' });
+  await page.keyboard.press('Escape');
+  await button('设置').click();
+  await page.getByRole('button', { name: /^对话与记忆提炼/ }).click();
+  await page.getByRole('dialog', { name: '语言模型' }).waitFor();
+  await page.screenshot({ scale: 'css', path: join(output, '10-model-drawer.png'), animations: 'disabled' });
+  await page.keyboard.press('Escape');
   await button('连接').click();
-  await button('来源存档与导入回填').click();
+  await button('数据来源').click();
   const archive = join(temp, 'synthetic-chat.md');
   await writeFile(archive, '---\ntitle: Test archive\n---\n## User\nSynthetic import question\n\n## ChatGPT\nSynthetic import answer\n');
   await page.getByLabel('选择导出包').setInputFiles(archive);
@@ -77,6 +89,7 @@ app = await _electron.launch({
   await page.getByText(/1 段对话/).first().waitFor();
   assert.equal(await button('开始导入').isEnabled(), true);
   await page.screenshot({ scale: 'css', path: join(output, '08-import-preview.png'), animations: 'disabled' });
+  await page.getByRole('dialog', { name: '导入历史对话' }).getByRole('button', { name: '关闭', exact: true }).click();
   await button('设置').click();
   await button('外观').click();
   await page.getByRole('combobox', { name: /^主题/ }).selectOption('dark');
@@ -85,6 +98,12 @@ app = await _electron.launch({
   await page.screenshot({ scale: "css", path: join(output, '06-chat-dark.png'), animations: 'disabled' });
   await win.evaluate((window) => window.setSize(780, 600));
   await page.waitForFunction(() => innerWidth <= 800);
+  await button('设置').click();
+  await page.getByRole('navigation', { name: '页面分类' }).waitFor();
+  assert.equal(await page.locator('.subnav').evaluate((nav) => getComputedStyle(nav).flexDirection), 'row');
+  await page.screenshot({ scale: 'css', path: join(output, '11-settings-narrow.png'), animations: 'disabled' });
+  await page.keyboard.press('Control+n');
+  await heading('今天，想聊点什么？').waitFor();
   const overlap = await page.evaluate(() => {
     const title = document.querySelector('.welcome').getBoundingClientRect();
     const composer = document.querySelector('.composer-surface').getBoundingClientRect();
@@ -151,5 +170,13 @@ if (reference) {
       if (await nav.count()) await nav.click();
       await page.screenshot({ scale: "css", path: join(output, 'reference-0' + i + '.png'), animations: 'disabled' });
     }
+    await page.locator('aside button').filter({ hasText: '记忆' }).first().click();
+    await page.getByRole('navigation', { name: '页面分类' }).getByRole('button', { name: '个人手稿' }).click();
+    await page.getByRole('button', { name: /^me\.md/ }).first().click();
+    await page.screenshot({ path: join(output, 'reference-09.png'), animations: 'disabled' });
+    await page.keyboard.press('Escape');
+    await page.locator('aside button').filter({ hasText: '设置' }).first().click();
+    await page.getByRole('button', { name: /^对话与记忆提炼/ }).click();
+    await page.screenshot({ path: join(output, 'reference-10.png'), animations: 'disabled' });
   } finally { await browser.close(); }
 }

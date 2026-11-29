@@ -1,3 +1,5 @@
+import { Drawer, Entry, InnerTitle, Subnav } from '../Workspace';
+import { Icon } from '../Icon';
 import { useCallback, useEffect, useState } from 'react';
 import { FACET_LABELS, PROFICIENCY_LABELS, VISIBILITY_LABELS, fmtTime, rpc } from '../api';
 
@@ -6,8 +8,18 @@ interface MemoryViewProps {
   onRefreshPulse: () => void;
 }
 
+const categories = [
+  ['overview', '概览', 'book'], ['docs', '个人手稿', 'file'], ['portrait', '自我画像', 'user'],
+  ['scenes', '场合上下文', 'layers'], ['assets', '实体与技能', 'link'],
+  ['timeline', '全部记忆', 'clock'], ['journal', '日记', 'calendar'],
+] as const;
+type Category = typeof categories[number][0];
+
 export function MemoryView({ initialMemoryId, onRefreshPulse }: MemoryViewProps) {
-  const [subTab, setSubTab] = useState<'portrait' | 'journal' | 'timeline'>('portrait');
+  const [subTab, setSubTab] = useState<Category>(initialMemoryId ? 'timeline' : 'overview');
+  const [facetSheet, setFacetSheet] = useState<string>();
+  const [docOpen, setDocOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [spaces, setSpaces] = useState<string[]>(['personal', 'work']);
   const [space, setSpace] = useState('');
   const [facet, setFacet] = useState('');
@@ -106,9 +118,9 @@ export function MemoryView({ initialMemoryId, onRefreshPulse }: MemoryViewProps)
   }, [loadSpaces]);
 
   useEffect(() => {
-    if (subTab === 'portrait') void loadPortrait();
-    else if (subTab === 'journal') void loadJournal();
-    else void loadItems();
+    if (subTab === 'journal') void loadJournal();
+    else if (subTab === 'timeline' || subTab === 'overview') void loadItems();
+    else void loadPortrait();
   }, [subTab, loadPortrait, loadJournal, loadItems]);
 
   useEffect(() => {
@@ -141,9 +153,9 @@ export function MemoryView({ initialMemoryId, onRefreshPulse }: MemoryViewProps)
     try {
       const res = await fn();
       setNotice(msg);
-      if (subTab === 'portrait') await loadPortrait();
-      else if (subTab === 'journal') await loadJournal();
-      else await loadItems();
+      if (subTab === 'journal') await loadJournal();
+      else if (subTab === 'overview' || subTab === 'timeline') await loadItems();
+      else await loadPortrait();
       await loadSpaces();
       onRefreshPulse();
       return res;
@@ -157,35 +169,24 @@ export function MemoryView({ initialMemoryId, onRefreshPulse }: MemoryViewProps)
 
   return (
     <div className="content-scroll">
-      <div className="page-wrap">
-        <div className="between">
-          <div>
-            <div className="eyebrow">MEMORY</div><h1 className="title-lg">记忆</h1>
-            <div className="muted">编辑个人档案、管理实体/技能/语言风格，查看 L1 每日经历视图，或检索任意一天的记忆版本。</div>
-          </div>
-          <div className="row">
-            <div className="tabs">
-              <button className={`tab-btn ${subTab === 'portrait' ? 'active' : ''}`} onClick={() => setSubTab('portrait')}>画像</button>
-              <button className={`tab-btn ${subTab === 'journal' ? 'active' : ''}`} onClick={() => setSubTab('journal')}>日记 (L1)</button>
-              <button className={`tab-btn ${subTab === 'timeline' ? 'active' : ''}`} onClick={() => setSubTab('timeline')}>时间流</button>
-            </div>
-            <button className="btn pri sm" onClick={() => setCreateOpen(true)}>+ 记一条</button>
-          </div>
+      <div className="page-wrap refined memory-page">
+        <div className="between"><h1 className="title-lg">记忆</h1>
+          <button className="btn pri" onClick={() => setCreateOpen(true)}><Icon name="plus" size={15}/> 新建记忆</button>
         </div>
-
-        <div className="card-flat row">
+        <div className="subshell">
+          <Subnav items={categories} active={subTab} onSelect={setSubTab}/>
+          <div className="subbody">
+        <div className="searchline">
+          <label className="searchfield"><Icon name="search"/><input className="input" aria-label="搜索记忆" placeholder="搜索记忆…"
+            value={query} onChange={(e) => { setQuery(e.target.value); if (e.target.value.trim()) setSubTab('timeline'); }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) setSubTab('timeline'); }}/></label>
+          <button className="btn sm" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}><Icon name="settings" size={15}/> 筛选</button>
+        </div>
+        {filtersOpen && <div className="row filter-line">
           <select className="input" value={space} onChange={(e) => { setSpace(e.target.value); setSubTab('timeline'); }}>
             <option value="">全部空间</option>
             {spaces.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
-          <input
-            className="input"
-            style={{ flex: 1, minWidth: 180 }}
-            placeholder="搜索记忆关键词…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') setSubTab('timeline'); }}
-          />
           <label className="row">
             <span className="muted">📅 那天</span>
             <input
@@ -196,15 +197,24 @@ export function MemoryView({ initialMemoryId, onRefreshPulse }: MemoryViewProps)
             />
             {asOf && <button className="btn sm" onClick={() => setAsOf('')}>清除</button>}
           </label>
-          <button className="btn sm" onClick={() => { setSubTab('timeline'); void loadItems(); }}>检索</button>
-        </div>
-
+        </div>}
+        {subTab === 'overview' && <>
+          <InnerTitle title="你的记忆空间" description="从个人手稿到日常积累，逐渐形成完整的自我模型。"/>
+          <div className="memory-summary"><div><strong>{items.length}{items.length >= 100 ? '+' : ''}</strong><small>可查看记忆</small></div><div><strong>{new Set(items.map((item) => item.facet)).size}</strong><small>画像维度</small></div><div><strong>{new Set(items.map((item) => item.space)).size}</strong><small>活跃空间</small></div></div>
+          <div className="quiet-section"><div className="between"><h3>最近记下的内容</h3><button className="btn sm quiet" onClick={() => setSubTab('timeline')}>查看全部</button></div>
+            {items.slice(0, 3).map((item) => <Entry key={item.id} icon="book" title={item.title} hint={item.space} onOpen={() => void openDetail(item.id)}/>)}
+            {!items.length && <p className="muted">还没有记忆。记录会出现在这里。</p>}
+          </div>
+          <div className="quiet-section"><h3>关于自己</h3><Entry icon="file" title="个人手稿" hint="身份、近况与个人词汇" onOpen={() => setSubTab('docs')}/><Entry icon="user" title="自我画像" hint="六个维度的理解与依据" onOpen={() => setSubTab('portrait')}/></div>
+        </>}
         {notice && <div className="pill ok">{notice}</div>}
         {err && <div className="pill bad">{err}</div>}
 
-        {subTab === 'portrait' && portrait && (
-          <>
-            <div className="card col">
+        {subTab === 'docs' && portrait && <>
+          <InnerTitle title="个人手稿" description="由你亲自维护的身份、近况和词汇。"/>
+          {(['me', 'now', 'glossary'] as const).map((name) => <Entry key={name} title={name + '.md'} hint={{me:'身份与长期偏好',now:'正在推进的工作',glossary:'个人术语与约定'}[name]} icon="file" onOpen={() => { setDocName(name); setDocOpen(true); }}/>)}
+          {docOpen && <Drawer notice={notice} error={err} title={docName + '.md'} onClose={() => setDocOpen(false)}>
+
               <div className="between">
                 <div className="row">
                   <strong>自传档案文档</strong>
@@ -230,9 +240,10 @@ export function MemoryView({ initialMemoryId, onRefreshPulse }: MemoryViewProps)
                 value={docDraft}
                 onChange={(e) => setDocDraft(e.target.value)}
               />
-            </div>
+          </Drawer>}
+        </>}
+        {subTab === 'portrait' && portrait && <><InnerTitle title="自我画像" description="查看六个维度及声音样本的依据。"/><div className="quiet-section">
 
-            <div className="card col">
               <div className="between">
                 <div>
                   <strong>自我模型（6 个核心维度）</strong>
@@ -247,43 +258,23 @@ export function MemoryView({ initialMemoryId, onRefreshPulse }: MemoryViewProps)
                   <span>默认启用 L5 上下文包</span>
                 </label>
               </div>
-              <div className="grid-2">
-                {(portrait.selfFacets ?? []).map((f: string) => {
-                  const list: any[] = portrait.byFacet?.[f] ?? [];
-                  return (
-                    <div key={f} className="card-flat col">
-                      <div className="between">
-                        <strong>{FACET_LABELS[f] ?? f} ({list.length})</strong>
-                        <button className="btn sm" onClick={() => { setFacet(f); setSubTab('timeline'); }}>查看全部</button>
-                      </div>
-                      {list.length === 0 ? (
-                        <div className="muted">暂无记录</div>
-                      ) : (
-                        list.slice(0, 4).map((item) => (
-                          <div key={item.id} className="between" style={{ gap: 6 }}>
-                            <span
-                              style={{ cursor: 'pointer', flex: 1 }}
-                              onClick={() => { setSubTab('timeline'); void openDetail(item.id); }}
-                            >
-                              {item.title}
-                              {item.proficiency && (
-                                <span className="pill muted" style={{ marginLeft: 6 }}>{PROFICIENCY_LABELS[item.proficiency] ?? item.proficiency}</span>
-                              )}
-                            </span>
-                            <button
-                              className="btn sm"
-                              onClick={() => void runMemAction(pinnedSet.has(item.id) ? '已取消置顶' : '已置顶', () => rpc('pinMemory', { id: item.id, unpin: pinnedSet.has(item.id) }))}
-                            >{pinnedSet.has(item.id) ? '取消置顶' : '置顶'}</button>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+          {(portrait.selfFacets ?? []).map((code: string) => <Entry key={code} icon="user" title={FACET_LABELS[code] ?? code}
+            hint={(portrait.byFacet?.[code]?.length ?? 0) + ' 条记忆'} onOpen={() => setFacetSheet(code)}/>)}
+          {facetSheet && <Drawer notice={notice} error={err} title={FACET_LABELS[facetSheet] ?? facetSheet} onClose={() => setFacetSheet(undefined)}>
+            <div className="detail-fields">
+              <button className="btn sm" onClick={() => { setFacet(facetSheet); setFacetSheet(undefined); setSubTab('timeline'); }}>查看该维度的全部记忆</button>
+              {(portrait.byFacet?.[facetSheet] ?? []).map((item: any) => <div key={item.id} className="between">
+                <Entry icon="book" title={item.title} hint={item.proficiency ? PROFICIENCY_LABELS[item.proficiency] ?? item.proficiency : item.space}
+                  onOpen={() => { setFacetSheet(undefined); void openDetail(item.id); }}/>
+                <button className="btn sm" onClick={() => void runMemAction(pinnedSet.has(item.id) ? '已取消置顶' : '已置顶', () => rpc('pinMemory', { id: item.id, unpin: pinnedSet.has(item.id) }))}>
+                  {pinnedSet.has(item.id) ? '取消置顶' : '置顶'}
+                </button>
+              </div>)}
+              {!portrait.byFacet?.[facetSheet]?.length && <p className="muted">暂无记录。</p>}
             </div>
+          </Drawer>}
+        </div><details className="progressive"><summary>语言风格与原句样本</summary><div className="detail-fields">
 
-            <div className="card col">
               <div className="between">
                 <div>
                   <strong>语言风格卡（Voice）</strong>
@@ -349,9 +340,14 @@ export function MemoryView({ initialMemoryId, onRefreshPulse }: MemoryViewProps)
                   ))}
                 </div>
               )}
-            </div>
-
-            <div className="card col">
+        </div></details></>}
+        {subTab === 'scenes' && portrait && <><InnerTitle title="场合上下文" description="管理会话启动时使用的真实上下文和当前置顶。"/>
+          <label className="switch-row"><span>默认启用 L5 上下文包</span><input type="checkbox" checked={Boolean(portrait.contextPacksEnabled)} onChange={(e) => void runMemAction('已切换默认 L5 上下文包设置', () => rpc('pinMemory', { contextPacksEnabled: e.target.checked }))}/></label>
+          {Object.entries(pins).map(([scope, ids]) => <div className="quiet-section" key={scope}><h3>{scope}</h3>{ids.map((id) => <Entry key={id} title={id} hint="置顶记忆" icon="pin" onOpen={() => void openDetail(id)}/>)}</div>)}
+          {!Object.keys(pins).length && <p className="muted">暂无置顶。打开任意记忆详情即可置顶。</p>}
+        </>}
+        {subTab === 'assets' && portrait && <><InnerTitle title="实体与技能" description="按需要查看和维护知识资产。"/>
+          <details className="progressive"><summary>实体图谱与页面</summary><div className="detail-fields">
               <div className="between">
                 <div>
                   <strong>实体图谱与页面（Entities）</strong>
@@ -429,9 +425,8 @@ export function MemoryView({ initialMemoryId, onRefreshPulse }: MemoryViewProps)
                   <pre className="code">{entityDetail.page?.text}</pre>
                 </div>
               )}
-            </div>
-
-            <div className="card col">
+          </div></details>
+          <details className="progressive"><summary>技能库</summary><div className="detail-fields">
               <div className="between">
                 <strong>技能库（Skills · {(portrait.skills ?? []).length}）</strong>
                 <button className="btn sm" onClick={() => setShowSkillForm((v) => !v)}>
@@ -478,10 +473,8 @@ export function MemoryView({ initialMemoryId, onRefreshPulse }: MemoryViewProps)
                   ))}
                 </div>
               )}
-            </div>
-          </>
-        )}
-
+          </div></details>
+        </>}
         {subTab === 'journal' && (
           <div className="card col">
             <div className="between">
@@ -580,6 +573,8 @@ export function MemoryView({ initialMemoryId, onRefreshPulse }: MemoryViewProps)
             )}
           </div>
         )}
+          </div>
+        </div>
       </div>
 
       {createOpen && (

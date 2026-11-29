@@ -175,7 +175,7 @@ export default function App() {
         <div className="sidebar-label">最近对话</div>
         <div className="sidebar-recents">{recents.slice(0, 20).map((item) => <button className={`nav-btn ${historyId === item.id ? 'active' : ''}`} key={item.id}
           onClick={() => { setSettingsOpen(false); setHistoryId(item.id); setChatKey((value) => value + 1); navigate('chat'); }}>{item.title || item.id}</button>)}</div>
-        <div className="sidebar-foot"><button className={`nav-btn ${settingsOpen ? 'active' : ''}`} aria-label="设置" onClick={() => setSettingsOpen(true)}><span><Icon name="settings"/><span className="nav-label">设置</span></span></button></div>
+        <div className="sidebar-foot"><button className={`nav-btn ${settingsOpen ? 'active' : ''}`} aria-label="设置" onClick={() => setSettingsOpen(true)}><span><Icon name="settings"/><span className="nav-label">设置</span></span></button><div className="personal-space"><span aria-hidden="true">知</span><span>个人空间</span></div></div>
       </aside>
 
       <main className="main-area">

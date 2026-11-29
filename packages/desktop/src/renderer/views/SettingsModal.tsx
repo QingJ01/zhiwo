@@ -1,3 +1,4 @@
+import { Drawer, Entry, InnerTitle, Subnav } from '../Workspace';
 import { useEffect, useState } from 'react';
 import { rpc } from '../api';
 
@@ -8,8 +9,16 @@ interface SettingsModalProps {
   onRefreshPulse: () => void;
 }
 
+const categories = [
+  ['模型服务','模型服务','settings'], ['跨设备同步','跨设备同步','sync'],
+  ['资料库','资料库','file'], ['桌面行为','桌面行为','terminal'], ['外观','外观','sun'],
+] as const;
+type Category = typeof categories[number][0];
+type Sheet = 'llm' | 'embed' | 'sync';
+
 export function SettingsModal({ onClose, onRefreshPulse, theme, onTheme }: SettingsModalProps) {
-  const [tab, setTab] = useState('模型与向量');
+  const [tab, setTab] = useState<Category>('模型服务');
+  const [sheet, setSheet] = useState<Sheet>();
   const [reading, setReading] = useState(() => localStorage.getItem('zhiwo-reading') || 'serif');
   const [size, setSize] = useState(() => localStorage.getItem('zhiwo-reading-size') || '19');
   useEffect(() => {
@@ -83,21 +92,25 @@ export function SettingsModal({ onClose, onRefreshPulse, theme, onTheme }: Setti
 
   return (
     <div className="content-scroll">
-      <div className="page-wrap">
-        <div className="between">
-          <div>
-            <div className="eyebrow">PREFERENCES</div><h1 className="title-lg">设置</h1>
-            <div className="muted">API Key 仅保存在本机 .zhiwo/.env（权限 0600），界面只显示脱敏尾号。</div>
-          </div>
-          <button className="btn" onClick={onClose}>返回</button>
-        </div>
-
-        {status && <div className="pill ok">{status}</div>}
-        {err && <div className="pill bad">{err}</div>}
-
-        <div className="tabs">{['模型与向量','跨设备同步','资料库与桌面','外观'].map((label) => <button className={`tab-btn ${tab === label ? 'active' : ''}`} aria-pressed={tab === label} key={label} onClick={() => setTab(label)}>{label}</button>)}</div>
-        {tab === '模型与向量' && <div className="grid-2">
-        <div className="card-flat col">
+      <div className="page-wrap refined settings-page">
+        <h1 className="title-lg">设置</h1>
+        <div className="subshell">
+          <Subnav items={categories} active={tab} onSelect={(value) => { setTab(value); setSheet(undefined); }}/>
+          <div className="subbody">
+            {status && <div className="pill ok" role="status">{status}</div>}
+            {err && !sheet && <div className="pill bad" role="alert">{err}</div>}
+            {tab === '模型服务' && <>
+              <InnerTitle title="模型服务" description="选择用于对话、记忆提炼和语义检索的模型。"/>
+              <div className="quiet-section"><h3>语言模型</h3><Entry icon="chat" title="对话与记忆提炼" hint={data ? data.llm.configured ? data.llm.model || '已配置' : '未配置 · 可使用离线记录' : '正在读取…'} onOpen={() => setSheet('llm')}/></div>
+              <div className="quiet-section"><h3>检索模型</h3><Entry icon="search" title="语义检索" hint={data ? data.embed.configured ? data.embed.model : '当前使用关键词检索' : '正在读取…'} onOpen={() => setSheet('embed')}/></div>
+            </>}
+            {tab === '跨设备同步' && <>
+              <InnerTitle title="跨设备同步" description="在你信任的节点之间共享允许同步的记忆。"/>
+              <Entry icon="sync" title="云端同步节点" hint={data?.sync.url || '尚未配置同步'} onOpen={() => setSheet('sync')}/>
+            </>}
+            {sheet && <Drawer title={{llm:'语言模型',embed:'嵌入模型',sync:'云端同步节点'}[sheet]} onClose={() => setSheet(undefined)}>
+              {status && <p role="status" className="muted">{status}</p>}{err && <p role="alert" className="pill bad">{err}</p>}
+        {sheet === 'llm' && <div className="detail-fields">
           <div className="between">
             <strong>对话与提炼模型（LLM）</strong>
             <span className={`pill ${data?.llm.configured ? 'ok' : 'warn'}`}>
@@ -166,9 +179,9 @@ export function SettingsModal({ onClose, onRefreshPulse, theme, onTheme }: Setti
               >清除 Key</button>
             )}
           </div>
-        </div>
+        </div>}
 
-        <div className="card-flat col">
+        {sheet === 'embed' && <div className="detail-fields">
           <div className="between">
             <strong>语义检索向量模型（Embedding）</strong>
             <span className={`pill ${data?.embed.configured ? 'ok' : 'muted'}`}>
@@ -221,10 +234,9 @@ export function SettingsModal({ onClose, onRefreshPulse, theme, onTheme }: Setti
               >清除 Key</button>
             )}
           </div>
-        </div>
-
         </div>}
-        {tab === '跨设备同步' && <div className="card-flat col">
+
+        {sheet === 'sync' && <div className="detail-fields">
           <div className="between">
             <strong>云端同步与自托管节点（zhiwo sync）</strong>
             <span className="muted">同时作为方式 B：给 Claude / ChatGPT 网页提供全天候云端 Connector</span>
@@ -274,8 +286,9 @@ export function SettingsModal({ onClose, onRefreshPulse, theme, onTheme }: Setti
         </div>
 
 }
-        {tab === '资料库与桌面' && <div className="card-flat col">
-          <strong>资料库、CLI 与桌面行为</strong>
+            </Drawer>}
+        {tab === '资料库' && <div className="detail-fields">
+          <InnerTitle title="资料库" description="管理存放你所有记忆的本地目录。"/>
           <div className="between">
             <span className="muted">当前资料库：{data?.vaultRoot ?? '...'}</span>
             <div className="row">
@@ -288,19 +301,24 @@ export function SettingsModal({ onClose, onRefreshPulse, theme, onTheme }: Setti
                   return rpc('switchVaultRoot', { root: picked, createIfMissing: true });
                 })}
               >切换 / 新建资料库</button>
-              <button className="btn sm" onClick={() => void rpc('openVaultFolder')}>在 Finder 中打开</button>
+              <button className="btn sm" onClick={() => void rpc('openVaultFolder')}>在文件管理器中打开</button>
+            </div>
+          </div>
+          {data?.health?.report && (
+            <div className="between">
+              <span className="muted">
+                自检：{data.health.report.counts.error} 错误 · {data.health.report.counts.warn} 警告 · {data.health.report.counts.info} 提示
+              </span>
               <button
                 className="btn sm"
                 disabled={busy}
-                onClick={() => void runAction('命令行工具已配置', async () => {
-                  const res = await rpc('installCliSymlink');
-                  if (!res.ok) throw new Error(res.error || '安装失败');
-                  setStatus(`已在 ${res.path} 安装 zhiwo 命令`);
-                  return res;
-                })}
-              >安装 CLI zhiwo 命令</button>
+                onClick={() => void runAction('已尝试自动修复资料库', () => rpc('actGovernance', { action: 'doctor-fix' }))}
+              >一键自动修复</button>
             </div>
-          </div>
+          )}
+        </div>
+}
+        {tab === '桌面行为' && <div className="detail-fields"><InnerTitle title="桌面行为" description="调整客户端在桌面系统中的运行方式。"/>
           <div className="row">
             <label className="row">
               <input
@@ -319,26 +337,25 @@ export function SettingsModal({ onClose, onRefreshPulse, theme, onTheme }: Setti
               <span>开机自启动</span>
             </label>
           </div>
-          {data?.health?.report && (
-            <div className="between">
-              <span className="muted">
-                自检：{data.health.report.counts.error} 错误 · {data.health.report.counts.warn} 警告 · {data.health.report.counts.info} 提示
-              </span>
               <button
                 className="btn sm"
                 disabled={busy}
-                onClick={() => void runAction('已尝试自动修复资料库', () => rpc('actGovernance', { action: 'doctor-fix' }))}
-              >一键自动修复</button>
-            </div>
-          )}
-        </div>
-}
-        {tab === '外观' && <div className="card-flat col">
+                onClick={() => void runAction('命令行工具已配置', async () => {
+                  const res = await rpc('installCliSymlink');
+                  if (!res.ok) throw new Error(res.error || '安装失败');
+                  setStatus(`已在 ${res.path} 安装 zhiwo 命令`);
+                  return res;
+                })}
+              >安装 CLI zhiwo 命令</button>
+        </div>}
+        {tab === '外观' && <div className="detail-fields"><InnerTitle title="外观" description="选择适合自己的主题与阅读体验。"/>
           <label className="col">主题<select className="input" value={theme} onChange={(e) => onTheme(e.target.value)}><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
           <label className="col">阅读字体<select className="input" value={reading} onChange={(e) => setReading(e.target.value)}><option value="serif">思源宋体 / Lora</option><option value="sans">无衬线</option></select></label>
           <label className="col">阅读字号<select className="input" value={size} onChange={(e) => setSize(e.target.value)}>{[16,19,22,25].map((n) => <option key={n} value={n}>{n} px</option>)}</select></label>
           <p className="msg-assistant">从你的记忆出发，继续未完成的思考。</p>
         </div>}
+          </div>
+        </div>
       </div>
     </div>
   );

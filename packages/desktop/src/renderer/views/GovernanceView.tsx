@@ -1,3 +1,4 @@
+import { Drawer, Entry } from '../Workspace';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FACET_LABELS, copyText, fmtTime, rpc } from '../api';
 
@@ -12,6 +13,7 @@ type InboxCard =
   | { kind: 'review'; id: string; item: any };
 
 export function GovernanceView({ initialSub, onRefreshPulse }: GovernanceViewProps) {
+  const [sheet, setSheet] = useState<string>();
   const [subTab, setSubTab] = useState<'inbox' | 'obs'>(initialSub === 'obs' ? 'obs' : 'inbox');
   const [gov, setGov] = useState<any>(null);
   const [obs, setObs] = useState<any>(null);
@@ -181,7 +183,7 @@ export function GovernanceView({ initialSub, onRefreshPulse }: GovernanceViewPro
         <div className="between">
           <div>
             <div className="eyebrow">OBSERVATORY</div><h1 className="title-lg">治理与观测</h1>
-            <div className="muted">待办裁决、知识库维护，以及读取回执与活动安全审计。</div>
+            <div className="muted">审核记忆，理解每一次读写与后台活动。</div>
           </div>
           <div className="tabs">
             <button className={`tab-btn ${subTab === 'inbox' ? 'active' : ''}`} onClick={() => setSubTab('inbox')}>
@@ -325,7 +327,9 @@ export function GovernanceView({ initialSub, onRefreshPulse }: GovernanceViewPro
               )}
             </div>
 
-            <div className="card col">
+            <Entry title="批量治理与回滚" hint="预览受影响记录后再应用" icon="layers" onOpen={() => setSheet('batch')}/>
+            {sheet === 'batch' && <Drawer notice={notice} error={err} title="批量治理与回滚" onClose={() => setSheet(undefined)}>
+            <div className="detail-fields">
               <div className="between">
                 <div>
                   <strong>批量治理与一键回滚</strong>
@@ -377,6 +381,7 @@ export function GovernanceView({ initialSub, onRefreshPulse }: GovernanceViewPro
                 </div>
               )}
             </div>
+            </Drawer>}
 
             {gov?.conflicts?.length > 0 && (
               <div className="card col">
@@ -498,7 +503,9 @@ export function GovernanceView({ initialSub, onRefreshPulse }: GovernanceViewPro
               )}
             </div>
 
-            <div className="card col">
+            <Entry title="AI 读取回执" hint="交付版本、读者与权限" icon="eye" onOpen={() => setSheet('receipts')}/>
+            {sheet === 'receipts' && <Drawer notice={notice} error={err} title="AI 读取回执" onClose={() => setSheet(undefined)}>
+            <div className="detail-fields">
               <div className="between">
                 <strong>AI 读取回执账本（Receipts）</strong>
                 <div className="row">
@@ -546,8 +553,11 @@ export function GovernanceView({ initialSub, onRefreshPulse }: GovernanceViewPro
                 </div>
               )}
             </div>
+            </Drawer>}
 
-            <div className="card col">
+            <Entry title="活动与安全审计" hint="查看记录或导出日志" icon="shield" onOpen={() => setSheet('activity')}/>
+            {sheet === 'activity' && <Drawer notice={notice} error={err} title="活动与安全审计" onClose={() => setSheet(undefined)}>
+            <div className="detail-fields">
               <div className="between">
                 <strong>活动与安全事件流（Activity）</strong>
                 <div className="row">
@@ -573,6 +583,7 @@ export function GovernanceView({ initialSub, onRefreshPulse }: GovernanceViewPro
                 ))}
               </div>
             </div>
+            </Drawer>}
           </>
         )}
       </div>
