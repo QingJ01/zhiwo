@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Icon } from '../Icon';
 import { VISIBILITY_LABELS, copyText, fmtTime, rpc } from '../api';
 
 interface ConnectViewProps {
@@ -50,6 +51,37 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
   const [importLocalOnly, setImportLocalOnly] = useState(false);
   const [importExtract, setImportExtract] = useState(false);
   const [importPreview, setImportPreview] = useState<any>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewKey, setPreviewKey] = useState('');
+  const importKey = JSON.stringify([importPath.trim(), importFrom, importMe.trim()]);
+  const previewReady = previewKey === importKey && importPreview;
+
+  function importFile(file?: File) {
+    if (!file) return;
+    try {
+      const path = window.zhiwo?.pathForFile(file);
+      if (!path) throw new Error('无法识别文件路径，请用文件选择器。');
+      setImportPath(path);
+      setPreviewKey('');
+      setImportPreview(null);
+    } catch (error) { setErr(String(error)); }
+  }
+
+  async function previewArchive() {
+    if (!importPath.trim() || previewBusy) return;
+    setErr('');
+    setPreviewBusy(true);
+    setPreviewKey('');
+    try {
+      const result = await rpc('previewChatImport', {
+        filePath: importPath.trim(), from: importFrom === 'auto' ? undefined : importFrom, me: importMe.trim() || undefined,
+      });
+      setImportPreview(result);
+      setPreviewKey(importKey);
+    } catch (error) { setErr(String(error)); }
+    finally { setPreviewBusy(false); }
+  }
+
   const [intBudget, setIntBudget] = useState('40000');
   const [intPreview, setIntPreview] = useState<any>(null);
 
@@ -227,11 +259,13 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
               >{agents.captureEnabled ? '● 全局采集中（点击暂停）' : '○ 全局采集已暂停（点击开启）'}</button>
             </div>
 
-            <div className="grid-2">
+            <div className="agent-list">
               {(agents.local ?? []).map((a: any) => {
                 const st = STATE_PILL[a.connection?.state] ?? STATE_PILL['not-connected']!;
                 return (
-                  <div key={a.target} className="card col">
+                  <div key={a.target} className="agent-row">
+                    <span className="agent-icon"><Icon name="terminal"/></span>
+                    <div className="col">
                     <div className="between">
                       <div className="row">
                         <strong>{a.label}</strong>
@@ -249,14 +283,8 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
                       {a.supports?.sessionStart && <span className={`pill ${a.connection?.sessionStart ? 'ok' : 'muted'}`}>启动注入 {a.connection?.sessionStart ? '✓' : '—'}</span>}
                       {a.supports?.capture && <span className={`pill ${a.connection?.effectiveCapture ? 'ok' : 'muted'}`}>会话采集 {a.connection?.effectiveCapture ? '✓' : '—'}</span>}
                     </div>
-                    <div className="row">
-                      <button
-                        className="btn pri sm"
-                        disabled={busy}
-                        onClick={() => void runConnAction(`已完成 ${a.label} 一键接入`, () => rpc('applyAgentConnect', { target: a.target }))}
-                      >{a.connection?.state === 'outdated-path' ? '修复路径' : a.connection?.state === 'connected' ? '刷新接入' : '一键接入'}</button>
-                      <button className="btn sm" onClick={() => void openAgentDrawer(a)}>通道与权限 →</button>
                     </div>
+                    <button className="btn sm" onClick={() => void openAgentDrawer(a)}>{a.connection?.state === 'outdated-path' ? '修复路径' : a.connection?.state === 'connected' ? '管理' : '接入'}</button>
                   </div>
                 );
               })}
@@ -501,7 +529,12 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
               </div>
 
               <div className="card col">
-                <strong>全平台聊天与社交归档</strong>
+                <div className="import-drop" onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }}
+                  onDrop={(event) => { event.preventDefault(); importFile(event.dataTransfer.files[0]); }}>
+                  <Icon name="upload" size={25}/><strong>拖入你的历史对话导出包</strong>
+                  <span className="muted">选择文件后先预览，确认后再导入。</span>
+                  <label className="btn import-picker">选择导出包<input type="file" aria-label="选择导出包" onChange={(event) => { importFile(event.target.files?.[0]); event.target.value = ''; }}/></label>
+                </div>
                 <div className="row">
                   <select className="input" style={{ width: 150 }} value={importFrom} onChange={(e) => setImportFrom(e.target.value)}>
                     <option value="auto">自动识别格式</option>
@@ -525,16 +558,12 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
                 <div className="row">
                   <button
                     className="btn sm"
-                    disabled={busy || !importPath.trim()}
-                    onClick={() => void rpc('previewChatImport', {
-                      filePath: importPath.trim(),
-                      from: importFrom === 'auto' ? undefined : importFrom,
-                      me: importMe.trim() || undefined,
-                    }).then(setImportPreview).catch((e) => setErr(String(e)))}
-                  >预览导出</button>
+                    disabled={busy || previewBusy || !importPath.trim()}
+                    onClick={() => void previewArchive()}
+                  >{previewBusy ? '正在预览…' : '预览导出'}</button>
                   <button
                     className="btn pri sm"
-                    disabled={busy || !importPath.trim()}
+                    disabled={busy || previewBusy || !previewReady}
                     onClick={() => void runConnAction('后台导入任务已启动', () => rpc('runChatImportNow', {
                       filePath: importPath.trim(),
                       from: importFrom === 'auto' ? undefined : importFrom,
@@ -545,7 +574,7 @@ export function ConnectView({ initialSub, onRefreshPulse }: ConnectViewProps) {
                     }))}
                   >开始导入</button>
                 </div>
-                {importPreview && (
+                {previewReady && (
                   <div className="muted">
                     格式：{importPreview.formats?.join(', ') || '无对话'} · {importPreview.conversations} 段对话 · {importPreview.turns} 轮
                     {importPreview.agentDocs?.length ? ` · 含 Agent 文档 (${importPreview.agentDocs.join(', ')})` : ''}

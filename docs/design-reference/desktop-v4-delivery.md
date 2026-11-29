@@ -14,7 +14,7 @@
 | 详情、来源、修订、主题时间线与恢复 | `getMemoryDetail` / `updateMemory` / `undoMemory` / `forgetMemory` | 保留详情抽屉、原话和版本操作；现有时间线是详情中的关联记录 | app-api 覆盖版本和恢复 |
 | 七类 Agent、分通道接入、断开、Diff、权限矩阵、上下文 | `getAgentsOverview` / `previewAgentConnect` / `applyAgentConnect` / `disconnectAgent` / `updateAgentPolicy` / `previewAgentContext` | 连接页的本机工具列表与详情。首页引导先进入连接页查预览 | app-api 临时目录覆盖通道和权限；未改写实机的第三方客户端配置 |
 | Connector、隧道、OAuth、专属 Token、同步 | 现有 `getConnectorOverview` / `configureTunnel` / `resolveConnectorAuth` / `runVaultSync` | 保留连接与同步流程；新 Token 由主进程直接写入系统剪贴板 | 真实远端、隧道与 OAuth 实机未验 |
-| 导入、回填、监视、来源隔离、预算与导出 | 现有 Chat / Markdown / 文档导入、回填、监视、归纳、来源与导出接口 | 数据来源分段保留原有流程，对话快捷入口打开该分段 | app-api 对合成导入包、监视配置与来源隐私覆盖 |
+| 导入、回填、监视、来源隔离、预算与导出 | 现有 Chat / Markdown / 文档导入、回填、监视、归纳、来源与导出接口 | 数据来源支持拖入或选择文件，必须完成当前文件的预览再确认导入；对话快捷入口打开该分段 | app-api 覆盖导入、监视和来源隐私；便携 EXE 验证以真实文件填充预览 |
 | 模型、资料库、桌面行为、主题、字体 | `getSettings` / `saveModelSettings` / `testModelConnection` / `switchVaultRoot`；外观保存在 Chromium 本地偏好 | 全页设置、四分段、首次创建或选择资料库 | Electron 创建、模型隔离、主题、离线字体与窗口缩放 |
 
 ## 视觉与许可
@@ -25,6 +25,10 @@
 
 ## 验证边界
 
+- Windows、Electron 45.5.0、系统缩放 150%。端到端运行了实际便携 EXE，覆盖 1106 和 766 CSS px 两个窗口宽度、浅深色、首次建库与个人资料、离线写入和修改、全局搜索、无痕、合成流式取消、五页导航及真实导入预览。
+- 类型检查、构建通过，架构和 app-api 定向测试 51 项通过。全量 Windows 回归测得 555 通过、13 失败、1 跳过；同版本上游基线为 552 通过、13 失败、1 跳过，两次失败用例名称完全相同。
+- 150% 缩放、766 CSS px 窗口的一秒空闲帧采样中位 5.6 ms、P95 5.7 ms。该采样不代表复杂动画、长列表或持续流式场景的性能。
+
 - Windows 有真实 Electron 和便携目录验证。macOS 与 Linux 本机、安装包签名没有实测。
 - 第三方 Agent 接入、实时云同步和公网 OAuth 未在真实账号上端到端运行。资料库和连接用例使用本机临时目录与合成数据。
-- 本次以已有工程能力为基础。拖拽导入与逐客户端公网向导仍待完善；相应真实操作目前可从记忆或连接页面完成。60 FPS 是目标，未作跨硬件承诺。
+- 本次以已有工程能力为基础。逐客户端公网向导仍待完善；相应真实操作目前可从记忆或连接页面完成。60 FPS 是目标，未作跨硬件承诺。

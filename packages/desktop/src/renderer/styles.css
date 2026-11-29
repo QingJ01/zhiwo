@@ -460,3 +460,12 @@ pre.code,code,kbd{font-family:"JetBrains Mono Variable",Consolas,monospace;overf
 .sidebar > .btn{background:var(--selected);min-height:42px}
 .theme-shortcut{margin-left:auto;background:none;border-color:transparent}
 .content-scroll,.chat-body,.drawer,.sidebar-recents{scrollbar-color:var(--border) transparent;scrollbar-width:thin}
+
+.agent-list{display:grid}
+.agent-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
+.agent-row .muted{overflow-wrap:anywhere}
+.agent-icon{display:grid;place-items:center;width:34px;height:34px;border-radius:8px;background:var(--sidebar);color:var(--secondary)}
+.import-drop{display:grid;justify-items:center;gap:8px;padding:25px 16px;border:1px dashed var(--line);border-radius:13px;background:var(--card)}
+.import-picker{position:relative;overflow:hidden}
+.import-picker input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+.import-picker:focus-within{outline:2px solid var(--accent);outline-offset:2px}

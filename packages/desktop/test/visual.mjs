@@ -67,6 +67,17 @@ app = await _electron.launch({
     await heading(name).waitFor();
     await page.screenshot({ scale: "css", path: join(output, '0' + i + '-page.png'), animations: 'disabled' });
   }
+  await button('连接').click();
+  await button('来源存档与导入回填').click();
+  const archive = join(temp, 'synthetic-chat.md');
+  await writeFile(archive, '---\ntitle: Test archive\n---\n## User\nSynthetic import question\n\n## ChatGPT\nSynthetic import answer\n');
+  await page.getByLabel('选择导出包').setInputFiles(archive);
+  assert.equal(await button('开始导入').isDisabled(), true);
+  await button('预览导出').click();
+  await page.getByText(/1 段对话/).first().waitFor();
+  assert.equal(await button('开始导入').isEnabled(), true);
+  await page.screenshot({ scale: 'css', path: join(output, '08-import-preview.png'), animations: 'disabled' });
+  await button('设置').click();
   await button('外观').click();
   await page.getByRole('combobox', { name: /^主题/ }).selectOption('dark');
   await page.keyboard.press('Control+n');
