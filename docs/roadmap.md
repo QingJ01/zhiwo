@@ -27,6 +27,8 @@
 | D1 批量治理与存疑标记（`forget_matching` / `flag_memory`） | 核心引擎 `govern.ts`（`planBatchForget` / `applyBatchForget` / `undoLastBatch`）与 `Vault.flag` / `Vault.unflag`（`review_reason` 注入审查、单向提示隔离、多来源与已确认保护）；MCP 新增 `flag_memory` 与 `forget_matching`（`dry_run` 预览与越权转入收件箱保护）；CLI 新增 `zhiwo flag [--clear]`、`zhiwo forget --source/--space/--facet/--tag/--query/--since/--until [--apply] [--force]` 与 `zhiwo undo --last-batch`；App API 与桌面端治理/记忆抽屉同步落地批量预览、执行与一键回滚 | 自动化单元测试、架构守卫测试、CLI/MCP 与 App API 端到端测试全部通过 |
 | 多来源扩展导入与飞书同步（D3 线下+开放平台） | 新增零依赖 `.docx` XML→Markdown、飞书妙记 `.txt`/`.srt` 按 `--me` 隔离他人发言（默认 `local-only`）、Notion（剥离 UUID 后缀 + 嵌套 ZIP）与 Obsidian Vault 导入（`zhiwo import-docs`）；新增飞书开放平台增量同步（Wiki 知识库、云盘目录、Docx、妙记断点游标 `.zhiwo/feishu.json`，`zhiwo feishu`）；扩展聊天与社交导出支持 DeepSeek（`chat_history.json`，剔除 `THINK`）、Grok、Markdown 对话、Twitter/X（`tweets.js` 按月合并）与微信 JSON/CSV/TXT（默认 `local-only`）；扩展 `zhiwo import` 支持 Mem0 JSON、Claude `projects.json` 与目录级 AI 规则文件自动扫描（`CLAUDE.md`/`.cursorrules`/`AGENTS.md`/`USER.md`）；桌面端补齐导入面板与 `~/Downloads` 自动监听（`ExportDirWatcher`） | 本地与 `fetchImpl` 模拟测试全覆盖（含合成 ZIP/Docx、嵌套 ZIP、飞书游标跳过与 `--force`）。**尚无各平台真实用户完整归档包及线上真实飞书开放平台联调样本** |
 
+桌面 Agent 已接入本地速记、逐轮异步归档，以及使用原生 `fetch` 的 Pi 问答。已用本地模拟模型、真实 MCP 客户端和 macOS arm64 未签名应用验证整应用强杀后的恢复。另用本机 Magpie 的 OpenAI 兼容接口跑通了真实模型归档、跨会话召回和工具应答。其他厂商协议的实网联调和公开发行仍待完成。[实现与验收](plans/desktop-agent-durable.md#本地实现与验收)
+
 ## 接下来（按顺序）
 
 顺序在 2026-11-29 的 [review](review-2026-11-29.md) 后调整过。

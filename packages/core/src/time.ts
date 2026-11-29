@@ -1,4 +1,5 @@
 import { readJsonlTail } from './history.js';
+import { relativeDay } from './calendar.js';
 import { canServe, deliver, policyCoversSpace, refusal, type Delivery } from './delivery.js';
 import type { Embedder } from './lib/embedClient.js';
 import { wasValidAt } from './lifecycle.js';
@@ -75,6 +76,8 @@ export function readsByClient(vault: Vault, since?: string): { client: string; r
 export const whenOf = (i: Item): string => i.eventDate ?? i.validFrom ?? i.created;
 
 export interface TimeOptions {
+  timeZone?: string;
+  referenceDate?: Date;
   /** Narrow to these facets / spaces (within what the policy allows). */
   facets?: string[];
   spaces?: string[];
@@ -84,6 +87,22 @@ export interface TimeOptions {
   budgetTokens?: number;
   receipt?: boolean;
   embedder?: Embedder | null;
+}
+
+/** A standalone local day searches event dates. More specific text continues through the normal topic search. */
+export function deliverCalendarDay(vault: Vault, policy: ClientPolicy, query: string, opts: TimeOptions): Delivery | undefined {
+  if (!opts.timeZone) return undefined;
+  const now = new Date();
+  const day = relativeDay(query, opts.referenceDate ?? now, opts.timeZone);
+  if (!day || day.remainder) return undefined;
+  const evening = /昨晚|昨夜|今晚|今夜|前晚|前夜|当晚|夜里|夜间|晚上|傍晚|晚饭|晚餐|\b(?:night|evening|dinner|tonight)\b/iu;
+  const hits = vault.list(servedFilter(policy, { facets: opts.facets, spaces: opts.spaces, eventDate: day.date, limit: -1 }))
+    .filter(({ item }) => !refusal(policy, item, { context: opts.context, now })
+      && (!day.evening || evening.test(item.title + '\n' + item.body)))
+    .slice(0, Math.max(0, opts.limit ?? 8));
+  return deliver(vault, policy, hits, {
+    tool: opts.tool ?? 'recall', query, context: opts.context, budgetTokens: opts.budgetTokens ?? 3000, receipt: opts.receipt, now,
+  });
 }
 
 /**
@@ -154,11 +173,16 @@ export async function recallAsOf(
  * and superseded — oldest first. Retracted and forgotten records are left out.
  */
 export async function timeline(
-  vault: Vault, policy: ClientPolicy, topic: string, opts: TimeOptions = {},
+  vault: Vault, policy: ClientPolicy, topic: string, opts: TimeOptions & { currentOnly?: boolean; cachedVectorsOnly?: boolean } = {},
 ): Promise<Delivery & { degraded?: string }> {
+  if (opts.currentOnly) {
+    const day = deliverCalendarDay(vault, policy, topic, { ...opts, tool: opts.tool ?? 'timeline' });
+    if (day) return day;
+  }
   const r = await hybridRecall(vault, topic, servedFilter(policy, {
-    facets: opts.facets, spaces: opts.spaces, statuses: ['active', 'superseded'], limit: opts.limit ?? 30,
-  }), opts.embedder ?? null);
+    facets: opts.facets, spaces: opts.spaces,
+    statuses: opts.currentOnly ? ['active'] : ['active', 'superseded'], limit: opts.limit ?? 30,
+  }), opts.embedder ?? null, { cachedVectorsOnly: opts.cachedVectorsOnly });
   // Follow supersede chains so the old and new versions of a fact appear together.
   const byId = new Map(r.hits.map((h) => [h.item.id, h]));
   const queue = [...byId.values()];
@@ -176,7 +200,7 @@ export async function timeline(
   const ordered = [...byId.values()].sort((a, b) => whenOf(a.item).localeCompare(whenOf(b.item)));
   const d = deliver(vault, policy, ordered, {
     tool: opts.tool ?? 'timeline', query: topic, context: opts.context,
-    budgetTokens: opts.budgetTokens ?? 3000, receipt: opts.receipt, lifecycle: 'timeline',
+    budgetTokens: opts.budgetTokens ?? 3000, receipt: opts.receipt, lifecycle: opts.currentOnly ? 'current' : 'timeline',
   });
   return { ...d, degraded: r.degraded };
 }

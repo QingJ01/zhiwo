@@ -30,8 +30,6 @@ export class EmbeddingError extends Error {
   }
 }
 
-const env = (name: string): string => process.env[name]?.trim() ?? '';
-
 /** Scale to unit length so a dot product is a cosine. */
 export function normalize(v: ArrayLike<number>): Float32Array {
   const out = new Float32Array(v.length);
@@ -50,7 +48,8 @@ export interface EmbedConfig {
   batch: number;
 }
 
-export function embedConfigFromEnv(): EmbedConfig | null {
+export function embedConfigFromEnv(environment: NodeJS.ProcessEnv = process.env): EmbedConfig | null {
+  const env = (name: string) => environment[name]?.trim() ?? '';
   if (env('ZHIWO_EMBED_OFF') === '1') return null;
   const baseUrl = (env('ZHIWO_EMBED_BASE_URL') || 'https://api.openai.com/v1').replace(/\/+$/, '');
   const local = isLocalEndpoint(baseUrl);
@@ -70,9 +69,10 @@ export function embedConfigFromEnv(): EmbedConfig | null {
 
 export function createEmbedder(cfg: EmbedConfig, fetchImpl: typeof fetch = fetch): Embedder {
   const host = (() => { try { return new URL(cfg.baseUrl).host; } catch { return cfg.baseUrl; } })();
+  const local = isLocalEndpoint(cfg.baseUrl);
   return {
     id: `${host}/${cfg.model}${cfg.dimensions ? `@${cfg.dimensions}` : ''}`,
-    local: isLocalEndpoint(cfg.baseUrl),
+    local,
     async embed(texts: string[]): Promise<Float32Array[]> {
       const out: Float32Array[] = [];
       for (let i = 0; i < texts.length; i += cfg.batch) {
@@ -81,6 +81,7 @@ export function createEmbedder(cfg: EmbedConfig, fetchImpl: typeof fetch = fetch
         try {
           res = await fetchImpl(`${cfg.baseUrl}/embeddings`, {
             method: 'POST',
+            redirect: local ? 'error' : 'follow',
             headers: {
               'content-type': 'application/json',
               ...(cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {}),
@@ -112,7 +113,7 @@ export function createEmbedder(cfg: EmbedConfig, fetchImpl: typeof fetch = fetch
 }
 
 /** The embedder configured in the environment, or null when there is none. */
-export function embedderFromEnv(): Embedder | null {
-  const cfg = embedConfigFromEnv();
-  return cfg ? createEmbedder(cfg) : null;
+export function embedderFromEnv(environment: NodeJS.ProcessEnv = process.env, fetchImpl?: typeof fetch): Embedder | null {
+  const cfg = embedConfigFromEnv(environment);
+  return cfg ? createEmbedder(cfg, fetchImpl) : null;
 }

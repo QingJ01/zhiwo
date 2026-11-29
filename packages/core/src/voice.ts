@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { servedFilter, type Compiled } from './compile.js';
 import { DATA_NOTICE, byConfidence, deliver, policyCovers, renderItem } from './delivery.js';
 import { atomicWrite } from './fsutil.js';
-import { evidenceRef } from './pipeline.js';
+import { evidenceRef } from './sources.js';
 import type { SourceEnvelope } from './sources.js';
 import { LOCAL_TOOLS } from './tools.js';
 import { PROCESSABLE, isValidContext, type ClientPolicy, type Facet, type Item } from './types.js';

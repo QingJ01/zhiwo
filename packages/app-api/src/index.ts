@@ -1,4 +1,5 @@
-import { listAppChats, getAppChat, streamAppChat } from './chat.js';
+import { createAppChatRuntime } from './chat.js';
+import { listAppChats, getAppChat, streamAppChat } from './chat-legacy.js';
 import {
   applyAgentConnect, configureExportWatch, createConnectorToken, disconnectAgent, getAgentsOverview,
   getConnectorOverview, getFeishuStatus, getSourceDetail, getStaticExportText, getWatchOverview, listSources,
@@ -23,9 +24,12 @@ import {
 import type { AppRuntimeHooks } from './types.js';
 
 export type * from './types.js';
+export { ChatArchiveWorker } from './chat-archive.js';
+export type { ChatArchiveUpdate } from './chat-archive.js';
 
 /** Build the bound transport-agnostic Desktop App API facade around runtime hooks. */
 export function createAppApi(hooks: AppRuntimeHooks = {}) {
+  const chat = createAppChatRuntime(hooks);
   return {
     getPulse: () => getPulse(hooks),
     getGovernance: () => getGovernance(hooks),
@@ -102,7 +106,8 @@ export function createAppApi(hooks: AppRuntimeHooks = {}) {
 
     listAppChats: () => listAppChats(hooks),
     getAppChat: (id: string) => getAppChat(hooks, id),
-    streamAppChat: (opts: Parameters<typeof streamAppChat>[1], onDelta?: (delta: string) => void) => streamAppChat(hooks, opts, onDelta),
+    streamAppChat: (opts: Parameters<typeof streamAppChat>[1], onDelta?: (delta: string) => void) => streamAppChat(hooks, opts, onDelta, chat.submitAppTurn),
+    ...chat,
 
     getSettings: () => getSettings(hooks),
     saveModelSettings: (input: Parameters<typeof saveModelSettings>[1]) => saveModelSettings(hooks, input),

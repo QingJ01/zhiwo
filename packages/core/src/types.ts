@@ -85,6 +85,20 @@ export interface Evidence {
   untrusted?: boolean;
 }
 
+export const RECORD_OPERATION_ACTIONS = [
+  'created', 'held', 'conflict', 'reinforced', 'staged', 'superseded', 'replaced', 'replacement-restored',
+  'dependency-review', 'dependency-restored', 'review',
+] as const;
+
+/** Local recovery marker written in the same file revision as its effect. */
+export interface RecordOperation {
+  key: string;
+  action: (typeof RECORD_OPERATION_ACTIONS)[number];
+  rev: number;
+  digest?: string;
+  promoted?: boolean;
+}
+
 export interface Item {
   id: string;
   /** Revision number, bumped on every change made through Zhiwo (hand edits are recorded in history). */
@@ -129,6 +143,7 @@ export interface Item {
   validTo?: string;
   supersedes?: string;
   supersededBy?: string;
+  recordOperations?: RecordOperation[];
 }
 
 export interface ClientPolicy {

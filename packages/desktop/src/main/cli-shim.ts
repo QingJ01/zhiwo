@@ -15,7 +15,7 @@ function preferUnpacked(p: string): string {
 function resolveCliBinPath(): string {
   const resPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
   const candidates = [
-    ...(resPath ? [join(resPath, 'cli/dist/bin.js'), join(resPath, 'app.asar.unpacked/node_modules/zhiwo/dist/bin.js')] : []),
+    ...(resPath ? [join(resPath, 'cli/dist/bin.js'), join(resPath, 'app.asar/node_modules/zhiwo/dist/bin.js')] : []),
     resolve(here, '../../../cli/dist/bin.js'),
     resolve(here, '../../../../cli/dist/bin.js'),
   ];

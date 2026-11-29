@@ -23,6 +23,8 @@ interface Row {
 }
 
 export interface SearchFilter {
+  /** Exact calendar date of the event, independent of the record's creation or update timestamp. */
+  eventDate?: string;
   spaces?: string[];
   facets?: string[];
   kinds?: string[];
@@ -98,7 +100,7 @@ export class VaultIndex {
     dbPath: string,
     private readonly exclusive: <T>(fn: () => T, opts?: { waitMs?: number }) => T = (fn) => fn(),
     /** Told about files changed or removed outside Zhiwo (hand edits), with the version the index last saw. */
-    private readonly onExternalChange?: (previous: Item, rel: string, removed: boolean) => void,
+    private readonly onExternalChange?: (previous: Item, rel: string, removed: boolean, next?: Item) => void,
   ) {
     this.db = openDatabase(dbPath, { busyTimeoutMs: 3000 });
     // Creating or rebuilding the schema is a write: do it under the vault lock, and re-check inside it.
@@ -193,7 +195,7 @@ export class VaultIndex {
         }
         for (const u of fresh.upserts) {
           const old = u.isNew ? null : previous(u.rel);
-          if (old && this.onExternalChange) this.onExternalChange(old, u.rel, false);
+          if (old && this.onExternalChange) this.onExternalChange(old, u.rel, false, u.item);
           this.upsert(u.item, u.rel, u.mtime, u.size);
         }
         this.db.exec('COMMIT');
@@ -489,6 +491,10 @@ export class VaultIndex {
     inList('kind', f.kinds);
     inList('status', f.statuses ?? ['active']);
     inList('visibility', f.visibilities);
+    if (f.eventDate) {
+      clauses.push(`json_extract(${alias}.data, '$.eventDate') = ?`);
+      params.push(f.eventDate);
+    }
     return { sql: clauses.length ? clauses.join(' AND ') : '1', params };
   }
 

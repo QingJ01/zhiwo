@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 /**
@@ -6,9 +6,10 @@ import { dirname } from 'node:path';
  * half of it: write a sibling temp file, then rename over the target. The temp
  * name carries the pid, so two processes writing the same path cannot share one.
  */
-export function atomicWrite(path: string, text: string): void {
+export function atomicWrite(path: string, text: string, mode?: number): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, text, 'utf8');
+  writeFileSync(tmp, text, { encoding: 'utf8', mode });
+  if (mode !== undefined) chmodSync(tmp, mode);
   renameSync(tmp, path);
 }

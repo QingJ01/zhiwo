@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import {
   CONNECT_TARGETS, OpsStore, SkillStore, Vault, VectorCache, applyBatchForget, applyCompact, applyProposedNow,
   checkHealth, detectTools, embedConfigFromEnv, embedText, embedderFromEnv, enqueueCapture, ensureEmbedded,
-  failedCaptures, getLastBatchSummary, inspectConnection, isLlmConfigured, isLlmLocal, pendingCaptures,
+  failedCaptures, getLastBatchSummary, inspectConnection, isLlmConfigured, isLlmLocal, modelEnvironmentForVault, pendingCaptures,
   pipelineStatus, planBatchForget, planCompact, proposeNow, readProposedNow, readReceipts, readsByClient,
   repairHealth, scanMemoryText, statePath, undoLastBatch, type BatchForgetFilter, type CaptureRequest,
 } from '@zhiwo/core';
@@ -12,6 +12,7 @@ import type { AppRuntimeHooks } from './types.js';
 
 export async function getPulse(hooks: AppRuntimeHooks) {
   const root = resolveVaultRoot(hooks);
+  const modelEnv = modelEnvironmentForVault(root);
   const home = resolveHomeDir(hooks);
   const launch = hooks.launch?.() ?? { node: process.execPath, bin: 'zhiwo', home: root };
   const detected = detectTools({ home });
@@ -44,9 +45,9 @@ export async function getPulse(hooks: AppRuntimeHooks) {
       })),
       outdatedTools: [] as string[],
       pendingOAuthCount: hooks.pendingOAuthRequests?.().length ?? 0,
-      llmConfigured: isLlmConfigured(),
-      llmLocal: isLlmLocal(),
-      embedConfigured: Boolean(embedConfigFromEnv()),
+      llmConfigured: isLlmConfigured(modelEnv),
+      llmLocal: isLlmLocal(modelEnv),
+      embedConfigured: Boolean(embedConfigFromEnv(modelEnv)),
       worker: hooks.workerState?.() ?? { busy: false, queuedJobs: 0 },
     };
   }
@@ -100,9 +101,9 @@ export async function getPulse(hooks: AppRuntimeHooks) {
       unconnectedTools,
       outdatedTools,
       pendingOAuthCount: hooks.pendingOAuthRequests?.().length ?? 0,
-      llmConfigured: isLlmConfigured(),
-      llmLocal: isLlmLocal(),
-      embedConfigured: Boolean(embedConfigFromEnv()),
+      llmConfigured: isLlmConfigured(modelEnv),
+      llmLocal: isLlmLocal(modelEnv),
+      embedConfigured: Boolean(embedConfigFromEnv(modelEnv)),
       worker: hooks.workerState?.() ?? { busy: false, queuedJobs: 0 },
     };
   });
@@ -112,7 +113,7 @@ export async function getGovernance(hooks: AppRuntimeHooks) {
   return withVault(hooks, async (vault) => {
     const report = checkHealth(vault);
     const inbox = vault.inbox();
-    const emb = embedderFromEnv();
+    const emb = embedderFromEnv(modelEnvironmentForVault(vault.root), hooks.fetchImpl);
     const compact = await planCompact(vault, { embedder: emb });
     const proposedSkills = new SkillStore(vault).list('proposed');
     const proposedNow = readProposedNow(vault);
@@ -220,7 +221,7 @@ export async function actGovernance(hooks: AppRuntimeHooks, req: GovernanceActio
         if (!req.keepId || !req.otherId) throw new Error('keepId and otherId required');
         return { ok: true, item: vault.mergeDuplicate(req.keepId, req.otherId) };
       case 'compact-all': {
-        const plan = await planCompact(vault, { embedder: embedderFromEnv() });
+        const plan = await planCompact(vault, { embedder: embedderFromEnv(modelEnvironmentForVault(vault.root), hooks.fetchImpl) });
         return { ok: true, ...applyCompact(vault, plan) };
       }
       case 'undo-last-batch':
@@ -260,7 +261,7 @@ export async function actGovernance(hooks: AppRuntimeHooks, req: GovernanceActio
         return { ok: true, records: r.added, sources: s.added };
       }
       case 'embed': {
-        const emb = embedderFromEnv();
+        const emb = embedderFromEnv(modelEnvironmentForVault(vault.root), hooks.fetchImpl);
         if (!emb) throw new Error('嵌入模型未配置');
         const items = vault.list({ statuses: ['active', 'hypothesis'], limit: 100_000 }).map((h) => h.item);
         const cache = VectorCache.for(vault);

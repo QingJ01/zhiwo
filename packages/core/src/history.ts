@@ -116,6 +116,8 @@ export interface Activity {
   action: string;
   ids?: string[];
   detail?: string;
+  /** Idempotence key for an app record operation. */
+  operation?: string;
   /** Held writes, refused operations, trust changes. */
   security?: boolean;
 }
@@ -130,6 +132,7 @@ export function appendActivity(path: string, a: Omit<Activity, 'ts'> & { ts?: st
     action: a.action,
     ...(a.ids?.length ? { ids: a.ids } : {}),
     ...(a.detail ? { detail: a.detail.slice(0, 500) } : {}),
+    ...(a.operation ? { operation: a.operation } : {}),
     ...(a.security ?? SECURITY_ACTIONS.has(a.action) ? { security: true } : {}),
   };
   appendJsonlWithRotation(path, `${JSON.stringify(entry)}\n`);

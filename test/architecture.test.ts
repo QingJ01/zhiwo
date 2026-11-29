@@ -25,7 +25,7 @@ function sources(pkg: string): string[] {
     .map((f) => posix(join('packages', pkg, 'src', f)));
 }
 
-const PACKAGES = ['core', 'server', 'cli', 'dsh-plugin', 'app-api', 'desktop'] as const;
+const PACKAGES = ['core', 'server', 'cli', 'dsh-plugin', 'pi-runtime', 'app-api', 'desktop'] as const;
 const ALL = PACKAGES.flatMap(sources);
 
 /**
@@ -71,12 +71,13 @@ const resolveRelative = (from: string, spec: string) => {
 };
 
 describe('package layering', () => {
-  /** What each package may import from the workspace. Dependencies point one way: desktop -> app-api -> server -> core <- dsh-plugin. */
+  /** Pi is available only through the application ask path. */
   const MAY_USE: Record<string, string[]> = {
     core: [],
     server: ['core'],
     cli: ['core', 'server', 'dsh-plugin'],
-    'app-api': ['core', 'server'],
+    'pi-runtime': [],
+    'app-api': ['core', 'server', 'pi-runtime'],
     desktop: ['core', 'server', 'app-api'],
     // Runs inside another tool's process. From core: redaction, the capture switches (it reads config.json
     // through captureConfigAt on every turn), and where its files go (toolHome, dshTranscriptFile).
@@ -94,8 +95,10 @@ describe('package layering', () => {
   });
 
   it('workspace packages are imported by name only, never by a path inside them', () => {
+    // The declared host entry checks Node/SQLite before the app can load the Pi runtime entry.
+    const hostCheck = '@zhiwo/pi-runtime/host';
     const bad = ALL.flatMap((f) => imports(f)
-      .filter((s) => workspaceTarget(s) !== undefined && !NAME.has(s))
+      .filter((s) => workspaceTarget(s) !== undefined && !NAME.has(s) && s !== hostCheck)
       .map((s) => `${f} → ${s}`));
     expect(bad).toEqual([]);
   });

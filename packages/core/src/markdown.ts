@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import YAML from 'yaml';
 import { defaultStability } from './lifecycle.js';
 import {
-  isBasis, isFacet, isKind, isProficiency, isStability, isStatus, isVisibility, type Evidence, type Item,
+  RECORD_OPERATION_ACTIONS, isBasis, isFacet, isKind, isProficiency, isStability, isStatus, isVisibility,
+  type Evidence, type Item, type RecordOperation,
 } from './types.js';
 
 const FM = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
@@ -12,6 +14,15 @@ export function parseFrontmatter(text: string): { data: Record<string, unknown>;
   let data: unknown;
   try { data = YAML.parse(m[1]!); } catch { return { data: {}, body: m[2] ?? '' }; }
   return { data: data && typeof data === 'object' ? data as Record<string, unknown> : {}, body: m[2] ?? '' };
+}
+
+/** Keep the record's body and custom fields when removing local recovery metadata. */
+export function stripRecordOperations(text: string): string {
+  const match = FM.exec(text);
+  if (!match) return text;
+  const doc = YAML.parseDocument(match[1]!);
+  if (doc.errors.length || !doc.delete('record_operations')) return text;
+  return `---\n${doc.toString().trimEnd()}\n---\n${match[2] ?? ''}`;
 }
 
 const str = (v: unknown): string | undefined => {
@@ -34,6 +45,23 @@ function parseEvidence(v: unknown): Evidence[] {
     }
   }
   return out;
+}
+
+function parseRecordOperations(v: unknown): RecordOperation[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const result: RecordOperation[] = [];
+  for (const value of v) {
+    if (!value || typeof value !== 'object') continue;
+    const { key, action, rev, digest, promoted } = value as Record<string, unknown>;
+    if (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key) || typeof rev !== 'number' || !Number.isSafeInteger(rev) || rev < 1
+      || !(RECORD_OPERATION_ACTIONS as readonly unknown[]).includes(action)) continue;
+    result.push({
+      key, action: action as RecordOperation['action'], rev,
+      ...(typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest) ? { digest } : {}),
+      ...(promoted === true ? { promoted: true } : {}),
+    });
+  }
+  return result.length ? result : undefined;
 }
 
 /**
@@ -83,6 +111,7 @@ export function parseItem(text: string, space: string): Item | null {
     validTo: str(data.valid_to),
     supersedes: str(data.supersedes),
     supersededBy: str(data.superseded_by),
+    ...(Array.isArray(data.record_operations) ? { recordOperations: parseRecordOperations(data.record_operations) } : {}),
   };
 }
 
@@ -125,6 +154,12 @@ export function serializeItem(item: Item): string {
   if (item.validTo) data.valid_to = item.validTo;
   if (item.supersedes) data.supersedes = item.supersedes;
   if (item.supersededBy) data.superseded_by = item.supersededBy;
+  if (item.recordOperations?.length) data.record_operations = item.recordOperations;
   const fm = YAML.stringify(data).trimEnd();
   return `---\n${fm}\n---\n# ${item.title}\n\n${item.body.trim()}\n`;
+}
+
+/** Detect relevant hand edits too, even when a file's revision number did not change. */
+export function recordDigest(item: Item): string {
+  return createHash('sha256').update(serializeItem({ ...item, recordOperations: undefined })).digest('hex');
 }

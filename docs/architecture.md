@@ -18,6 +18,7 @@ cli ───────────────────▶ server ──�
 | `@zhiwo/core` | 记录模型、资料库、检索、交付、抽取、导入、来源层、流式对话与本机工具接入 | `src/index.ts` 按名字列出的函数、常量、类，加上全部类型 |
 | `@zhiwo/server` | 把 core 暴露给 AI：MCP（stdio 和 HTTP）、OAuth（含桌面端实时请求授权挂钩）、接入与同步 API、记录代理、本地管理控制台 | `createServer`、`serveStdio`、`startHttpServer`、`startUiServer`、`startProxy`、`AuthStore` |
 | `@zhiwo/app-api` | 无 UI 依赖的应用服务层：对话首页、治理与观测、记忆管理、连接与 Connector 向导、设置 RPC 动作分发 | `createAppApi`、`dispatchAppAction`、`AppApi`、`AppRuntimeHooks` |
+| `@zhiwo/pi-runtime` | 桌面问答使用的固定版本 Pi Durable，包含检查点、工具循环、必要类型和上游许可证 | 私有工作区包，由 app-api 按主机能力加载。模型与工具由知我提供 |
 | `@zhiwo/desktop` | Electron 桌面客户端：托管 `zhiwo serve` / `proxy` / `fs.watch` / 内网穿透、隔离 `utilityProcess` 后台任务、`contextBridge` 预加载与 React 渲染界面 | 应用入口 `dist/main/entry.js` |
 | `zhiwo`（cli） | 命令行；`connect` 复用 core 对接本机配置 | 二进制 `zhiwo` |
 | `@zhiwo/dsh-plugin` | DeepSeek Harness 的原生插件；用 core 做脱敏和读采集设置，通过子进程调用 `zhiwo` | Cordis 插件入口 |
@@ -30,7 +31,7 @@ cli ───────────────────▶ server ──�
 
 | 层 | 模块 | 说明 |
 | --- | --- | --- |
-| 0 基础 | `types` `tools` `layout` `lock` `fsutil` `sqlite` `redact` `zip` `history` `templates` `lib/*` | 不依赖 core 里的其他模块 |
+| 0 基础 | `types` `tools` `layout` `lock` `fsutil` `sqlite` `redact` `zip` `history` `calendar` `templates` `lib/*` | 不依赖 core 里的其他模块 |
 | 1 格式 | `lifecycle` `markdown` `project` `sources` `transcripts` `index-db` `guard` `config` | 记录和来源怎么读写、怎么判断成立 |
 | 2 资料库 | `vault` `capture` | 所有对记录的读写；写入都在写锁里并留修订历史 |
 | 3 出口 | `delivery` `compile` `semantic` | 交给 AI 的唯一出口 `deliver()`、会话上下文编译、向量检索 |
@@ -40,6 +41,8 @@ cli ───────────────────▶ server ──�
 `lib/` 是从前身项目移植来的模块，保持行为和测试不变，在调用处适配。
 
 ## 一条规则只写一处
+
+桌面日期的日历换算由 `core/calendar.ts` 处理。归档使用来源轮次保存的时区，按日期召回由 `core/time.ts` 筛选发生日期并交给 `deliver()`。
 
 | 规则 | 唯一实现 | 调用方 |
 | --- | --- | --- |
@@ -83,6 +86,9 @@ Markdown 是事实来源；`.zhiwo/` 里的东西要么能重建，要么是特�
 | `.zhiwo/auth.sqlite` | token、OAuth 客户端 | `server/auth` | 不能（例外） |
 | `.zhiwo/ops.sqlite` | 流水线进度 | `pipeline` | 能（重跑） |
 | `.zhiwo/queue/` `process.lock` | 采集队列、后台进程锁 | `capture`、`cli/ops` | 临时 |
+| `.zhiwo/app-turn-origin/` | 本机桌面轮次的来源认证材料，限定哪些轮次可在这台机器上自动归档 | `sources` | 本地身份，随本机资料库备份，排除跨设备同步 |
+| `.zhiwo/app-extract/`、`.zhiwo/app-extract.lock` | 已准备的逐轮候选清单，以及领取归档工作的进程锁 | 桌面归档 worker、`extract` | 临时。待办来自来源 Markdown，已生效的操作由记录与修订历史核对 |
+| `.zhiwo/app-runtime/`、`.zhiwo/app-runtime.lock` | 以轮次实例分目录保存 Pi SQLite 检查点和请求预算，进程锁限定恢复者 | 桌面问答服务、Pi Durable | 在途问答的本地恢复依据，已交付的答复保存在来源中 |
 | `.zhiwo/config.json` | 客户端策略、信任、采集开关、置顶与上下文包 | `config`（经 `vault` 加锁和记日志） | 用户配置 |
 | `.zhiwo/.env` | 模型配置 | `vault`（启动时载入环境） | 用户配置 |
 | `.zhiwo/now.proposed.md` `now.bak.md` | 工作集生成草案与覆盖前备份 | `context-pack` | 能 / 临时 |

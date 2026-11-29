@@ -1,11 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import {
-  chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync,
+  existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { touchLock, withFileLock, yieldLock } from './lock.js';
-import { History, appendActivity, appendJsonlWithRotation, contentHash, readActivity, type Activity, type Revision } from './history.js';
+import { touchLock, tryLock, withFileLock, yieldLock } from './lock.js';
+import { History, appendActivity, appendJsonlWithRotation, contentHash, readActivity, readJsonlTail, type Activity, type Revision } from './history.js';
 import { SourceStore } from './sources.js';
 import {
   captureConfigOf, configPath, initConfig, policyFor, readConfig, removePinIn, setCaptureIn, setClientPolicyIn,
@@ -16,14 +16,14 @@ import { scanMemoryText } from './guard.js';
 import { VaultIndex, spaceOfPath, type Hit, type SearchFilter } from './index-db.js';
 import { judgeAgainstNeighbour, type GuardVerdict } from './lib/contradictionGuards.js';
 import { defaultStability, independentEvidence, initialStatus, isGuessedTrait, PROMOTE_AT_EVIDENCE, traitEstablished } from './lifecycle.js';
-import { parseItem, serializeItem } from './markdown.js';
+import { parseItem, recordDigest, serializeItem } from './markdown.js';
 import { GLOSSARY_TEMPLATE, ME_TEMPLATE, NOW_TEMPLATE, VAULT_README } from './templates.js';
 import {
   SERVABLE, VISIBILITIES, isBasis, isFacet, isKind, isProficiency, isStability, isValidContext, isValidSpace, isVisibility,
-  type Basis, type ClientPolicy, type Evidence, type Facet, type Item, type Kind, type Proficiency, type Stability,
+  type Basis, type ClientPolicy, type Evidence, type Facet, type Item, type Kind, type Proficiency, type RecordOperation, type Stability,
   type Visibility,
 } from './types.js';
-import { statePath, writeLockPath, STATE_DIR } from './layout.js';
+import { APP_EXTRACTION_SLOTS, appExtractionOperationId, appExtractionSlot, statePath, writeLockPath, STATE_DIR } from './layout.js';
 
 export function defaultHome(): string {
   const env = process.env.ZHIWO_HOME;
@@ -88,6 +88,43 @@ export interface RememberResult {
   held?: { reason: string; excerpt?: string };
 }
 
+export interface ExpectedRecord {
+  id: string;
+  rev: number;
+  digest: string;
+}
+
+export interface RememberOperation {
+  key: string;
+  id: string;
+  replacement?: ExpectedRecord;
+}
+
+export interface RememberOnceResult {
+  action: 'created' | 'held' | 'conflict' | 'superseded' | 'review';
+  item?: Item;
+  recordId?: string;
+  revision?: number;
+}
+
+interface RecordEffect {
+  action: RememberOnceResult['action'] | 'reinforced';
+  recordId: string;
+  revision: number;
+}
+
+type OperationWrite = Pick<RecordOperation, 'key' | 'action' | 'promoted'>;
+type FoundRecord = { item: Item; path: string };
+const ARCHIVE_PENDING = 'archive-pending';
+
+function operationOf(item: Item, key: string): RecordOperation | undefined {
+  return item.recordOperations?.find((operation) => operation.key === key);
+}
+
+function matchesRecord(item: Item, expected: ExpectedRecord): boolean {
+  return item.id === expected.id && (item.rev ?? 1) === expected.rev && recordDigest(item) === expected.digest;
+}
+
 export interface Receipt {
   ts: string;
   client: string;
@@ -99,6 +136,8 @@ export interface Receipt {
   dropped?: string[];
   /** `id@rev` of what was delivered: which VERSION the client saw. */
   versions?: string[];
+  /** Scope and physical request identity for desktop agent deliveries. */
+  appChat?: { conversationId: string; turnId: string; attempt: string; request: number; toolCallId: string };
 }
 
 /**
@@ -136,6 +175,7 @@ const GITIGNORE_LINES = [
   '.zhiwo/index.sqlite*', '.zhiwo/vectors.sqlite*', '.zhiwo/ops.sqlite*', '.zhiwo/.env', '.zhiwo/*.tmp', '.zhiwo/*.lock',
   '.zhiwo/*.jsonl.1', '.zhiwo/now.proposed.md', '.zhiwo/now.bak.md', '.zhiwo/sync.json',
   '.zhiwo/queue/', '.zhiwo/transcripts/', 'sources/', '.zhiwo/auth.sqlite*', 'pages/', 'journal/',
+  '.zhiwo/app-turn-origin/', '.zhiwo/app-extract/', '.zhiwo/app-runtime/',
 ];
 
 /** Ceiling on what me.md / now.md / glossary.md contribute to a session. */
@@ -152,19 +192,32 @@ function protectSecrets(root: string): void {
   } catch { /* read-only vault: nothing to protect against */ }
 }
 
-/**
- * Load `KEY=value` lines from the vault's `.zhiwo/.env` into the environment,
- * without overriding variables that are already set. AI tools launched from a
- * GUI do not inherit the shell's environment, so keys need a home on disk.
- */
+// Legacy single-vault callers read process.env. Remember the inherited value so
+// a desktop worker can distinguish a shell setting from a previous vault's mirror.
+const mirroredModelVars = new Map<string, { inherited?: string; mirrored?: string }>();
+
+function isModelVar(key: string): boolean {
+  return key.startsWith('ZHIWO_LLM_') || key.startsWith('ZHIWO_EMBED_')
+    || key === 'OPENAI_API_KEY' || key === 'ANTHROPIC_API_KEY' || key === 'GEMINI_API_KEY';
+}
+
+function mirrorEnv(key: string, value: string | undefined): void {
+  if (isModelVar(key)) {
+    const previous = mirroredModelVars.get(key);
+    const current = process.env[key];
+    const inherited = previous && previous.mirrored === current ? previous.inherited : current;
+    mirroredModelVars.set(key, { inherited, mirrored: value });
+  }
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+}
+
+/** Load an ordinary single-vault process without replacing its environment overrides. */
 export function loadEnvFile(file: string): void {
-  let text: string;
-  try { text = readFileSync(file, 'utf8'); } catch { return; }
-  for (const line of text.split('\n')) {
-    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
-    if (!m || line.trim().startsWith('#')) continue;
-    const value = m[2]!.replace(/^(['"])(.*)\1$/, '$2');
-    if (process.env[m[1]!] === undefined) process.env[m[1]!] = value;
+  let entries: Map<string, string>;
+  try { entries = parseEnvEntries(file); } catch { return; }
+  for (const [key, value] of entries) {
+    if (process.env[key] === undefined) mirrorEnv(key, value);
   }
 }
 
@@ -175,17 +228,34 @@ export function parseEnvEntries(file: string): Map<string, string> {
   for (const raw of readFileSync(file, 'utf8').split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
-    const eq = line.indexOf('=');
-    if (eq <= 0) continue;
-    const k = line.slice(0, eq).trim();
-    const v = line.slice(eq + 1).trim().replace(/^(['"])(.*)\1$/, '$2');
-    out.set(k, v);
+    const m = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+    if (m) out.set(m[1]!, m[2]!.replace(/^(['"])(.*)\1$/, '$2'));
   }
   return out;
 }
 
+/** Isolated model configuration for one operation. Shell overrides still take precedence. */
+export function modelEnvironmentForVault(root: string, inherited = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of parseEnvEntries(statePath(root, '.env'))) {
+    if (isModelVar(key)) env[key] = value;
+  }
+  for (const key of new Set([...Object.keys(inherited), ...mirroredModelVars.keys()])) {
+    if (!isModelVar(key)) continue;
+    const mirror = inherited === process.env ? mirroredModelVars.get(key) : undefined;
+    const value = mirror && inherited[key] === mirror.mirrored ? mirror.inherited : inherited[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
 /** Update selected keys in `.zhiwo/.env` and mirror them into `process.env`. Empty string removes the key. */
 export function updateEnvFile(root: string, updates: Record<string, string | undefined>): void {
+  withFileLock(writeLockPath(root), () => writeEnvFile(root, updates));
+  for (const [key, value] of Object.entries(updates)) mirrorEnv(key, value || undefined);
+}
+
+function writeEnvFile(root: string, updates: Record<string, string | undefined>): void {
   const file = statePath(root, '.env');
   const existingLines = existsSync(file) ? readFileSync(file, 'utf8').split(/\r?\n/) : [];
   const handled = new Set<string>();
@@ -195,15 +265,12 @@ export function updateEnvFile(root: string, updates: Record<string, string | und
     const line = raw.trim();
     const eq = !line || line.startsWith('#') ? -1 : line.indexOf('=');
     if (eq > 0) {
-      const key = line.slice(0, eq).trim();
+      const key = line.slice(0, eq).trim().replace(/^export\s+/, '');
       if (Object.hasOwn(updates, key)) {
         handled.add(key);
         const val = updates[key];
         if (val !== undefined && val !== '') {
           out.push(`${key}=${val}`);
-          process.env[key] = val;
-        } else {
-          delete process.env[key];
         }
         continue;
       }
@@ -215,16 +282,11 @@ export function updateEnvFile(root: string, updates: Record<string, string | und
     if (handled.has(key)) continue;
     if (val !== undefined && val !== '') {
       out.push(`${key}=${val}`);
-      process.env[key] = val;
-    } else {
-      delete process.env[key];
     }
   }
 
   while (out.length && !out[out.length - 1]!.trim()) out.pop();
-  mkdirSync(statePath(root), { recursive: true });
-  writeFileSync(file, `${out.join('\n')}${out.length ? '\n' : ''}`, { mode: 0o600 });
-  try { chmodSync(file, 0o600); } catch { /* Windows / permissive FS */ }
+  atomicWrite(file, `${out.join('\n')}${out.length ? '\n' : ''}`, 0o600);
 }
 
 /** Guard-flagged clashes with this many look-alikes at once read as a series, not a contradiction. */
@@ -258,16 +320,28 @@ export class Vault {
   /** Through which surface: `cli`, `mcp`, `hook`, `process`, `api`. */
   via = 'cli';
 
-  private constructor(readonly root: string) {
+  private constructor(readonly root: string, private readonly memoryView = false) {
+    this.sources = new SourceStore(root, (turn) => {
+      if (!turn.directNoteId && turn.extractionState !== 'done' && turn.extractionState !== 'not_requested') {
+        this.cancelExtractionOperations(appExtractionOperationId(turn));
+      }
+    });
+    if (memoryView) {
+      this.history = new History(':memory:');
+      this.index = new VaultIndex(root, ':memory:');
+      return;
+    }
     protectSecrets(root);
     loadEnvFile(statePath(root, '.env'));
     this.history = new History(statePath(root, 'history.sqlite'));
-    this.sources = new SourceStore(root);
     this.index = new VaultIndex(
       root,
       statePath(root, 'index.sqlite'),
       (fn, opts) => withFileLock(writeLockPath(root), fn, opts),
-      (previous, rel, removed) => {
+      (previous, rel, removed, next) => {
+        // Recovery can find Markdown one operation ahead of an interrupted index update.
+        if (next?.recordOperations?.some((operation) => operation.rev === next.rev && operation.rev > (previous.rev ?? 1)
+          && operationOf(previous, operation.key)?.action !== operation.action && recordDigest(next) === operation.digest)) return;
         // A file changed or vanished outside Zhiwo: keep the version we last knew.
         this.history.record({
           id: previous.id, rev: previous.rev ?? 1, ts: new Date().toISOString(), actor: 'user', via: 'file',
@@ -310,6 +384,26 @@ export class Vault {
       throw new Error(`No Zhiwo vault at ${root}. Run \`zhiwo init\` first (or set ZHIWO_HOME).`);
     }
     return new Vault(root);
+  }
+
+  /** A temporary keyword index for local previews. Reading it never updates vault state. */
+  static openMemoryView(root: string): Vault {
+    if (!Vault.exists(root)) throw new Error('No Zhiwo vault');
+    return new Vault(root, true);
+  }
+
+  /** Take the desktop runtime owner lock. Serialize stale-owner replacement with other claimants. */
+  static claimAppRuntime(root: string): (() => void) | null {
+    return withFileLock(writeLockPath(root), () => {
+      const release = tryLock(statePath(root, 'app-runtime.lock'));
+      if (!release) return null;
+      let owned = true;
+      return () => {
+        if (!owned) return;
+        owned = false;
+        release();
+      };
+    });
   }
 
   close(): void { this.index.close(); this.history.close(); }
@@ -380,6 +474,7 @@ export class Vault {
 
   /** Append to the activity log. Never throws: logging must not break a write that already happened. */
   activity(a: Omit<Activity, 'ts' | 'actor' | 'via'> & { actor?: string; via?: string }): void {
+    if (this.memoryView) return;
     try {
       appendActivity(statePath(this.root, 'activity.jsonl'), { actor: this.actor, via: this.via, ...a });
     } catch { /* see above */ }
@@ -393,7 +488,8 @@ export class Vault {
    * Hold the vault's write lock for a read-modify-write. Every public mutation
    * goes through this, and reads the record afresh inside it.
    */
-  private locked<T>(fn: () => T): T {
+  locked<T>(fn: () => T): T {
+    if (this.memoryView) throw new Error('A memory view cannot change the vault');
     return withFileLock(writeLockPath(this.root), fn);
   }
 
@@ -486,7 +582,7 @@ export class Vault {
     }
   }
 
-  private pathFor(item: Item): string {
+  private pathFor(item: Pick<Item, 'id' | 'space' | 'facet'>): string {
     return join(this.root, 'spaces', item.space, item.facet, `${item.id}.md`);
   }
 
@@ -496,7 +592,7 @@ export class Vault {
    * Write a record. The version being replaced goes to history FIRST: if that
    * fails, the record file is not touched. Sets `item.rev` to the next number.
    */
-  private write(item: Item, path: string, action = 'update'): void {
+  private write(item: Item, path: string, action = 'update', operation?: OperationWrite): void {
     let prevText: string | undefined;
     try { prevText = readFileSync(path, 'utf8'); } catch { /* new record */ }
     if (prevText !== undefined) {
@@ -508,6 +604,12 @@ export class Vault {
       item.rev = prevRev + 1;
     } else {
       item.rev = item.rev ?? 1;
+    }
+    if (operation) {
+      item.recordOperations = [
+        ...(item.recordOperations ?? []).filter((previous) => previous.key !== operation.key),
+        { ...operation, rev: item.rev, digest: recordDigest(item) },
+      ];
     }
     atomicWrite(path, serializeItem(item));
     const st = statSync(path);
@@ -535,6 +637,20 @@ export class Vault {
     return this.index.get(id);
   }
 
+  /** Recheck the indexed path against its Markdown before handing a record to a model. */
+  getCurrent(id: string): { item: Item; path: string } | null {
+    const indexed = this.get(id);
+    if (!indexed) return null;
+    const space = spaceOfPath(indexed.path);
+    if (!space) return null;
+    try {
+      const item = parseItem(readFileSync(join(this.root, indexed.path), 'utf8'), space);
+      return item?.id === id ? { item, path: indexed.path } : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Restore the title/body/metadata that held at `at`, keeping current privacy and lifecycle locks. */
   snapshotAt(item: Item, at: Date): Item {
     const rev = this.history.firstAfter(item.id, at.toISOString());
@@ -553,7 +669,57 @@ export class Vault {
     };
   }
 
-  private rememberUnlocked(input: RememberInput, now = new Date(), opts: { neighbours?: Hit[] } = {}): RememberResult {
+  private operationSnapshot(id: string, key: string): { item: Item; operation: RecordOperation } | undefined {
+    const current = this.getCurrent(id)?.item;
+    const marker = current && operationOf(current, key);
+    if (current && marker && (current.rev ?? 1) === marker.rev && recordDigest(current) === marker.digest) {
+      return { item: current, operation: marker };
+    }
+    for (const revision of this.history.list(id).reverse()) {
+      const item = parseItem(revision.text, spaceOfPath(revision.path) ?? 'personal');
+      const operation = item && operationOf(item, key);
+      if (item && operation && item.rev === operation.rev && recordDigest(item) === operation.digest) return { item, operation };
+    }
+    return current && marker ? { item: current, operation: marker } : undefined;
+  }
+
+  /** Read a completed effect for a local card, without applying anything from the manifest. */
+  extractionEffect(id: string, key: string): RecordEffect | undefined {
+    const revision = this.operationSnapshot(id, key);
+    if (!revision) return undefined;
+    const { action, rev } = revision.operation;
+    if (action === 'created' || action === 'held' || action === 'conflict' || action === 'reinforced' || action === 'superseded' || action === 'review') {
+      return { action, recordId: id, revision: rev };
+    }
+    return undefined;
+  }
+
+  private operationActivity(item: Item, key: string, replay = false, detail?: string): void {
+    const marker = operationOf(item, key);
+    if (!marker) return;
+    const operation = `${marker.key}:${marker.action}:${item.id}`;
+    if (replay) {
+      let logged = false;
+      readJsonlTail<Activity>(statePath(this.root, 'activity.jsonl'), (entry) => {
+        if (entry.operation !== operation) return true;
+        logged = true;
+        return false;
+      });
+      if (logged) return;
+    }
+    const action = {
+      created: 'remember', held: 'held', conflict: 'remember', reinforced: marker.promoted ? 'promote' : 'support',
+      staged: 'archive-stage', superseded: 'remember', replaced: 'supersede', 'replacement-restored': 'archive-restore',
+      'dependency-review': 'needs-review', 'dependency-restored': 'archive-restore', review: 'flag',
+    }[marker.action];
+    const actor = ['created', 'held', 'conflict', 'staged', 'superseded', 'review'].includes(marker.action) ? item.source : this.actor;
+    this.activity({
+      operation, action, actor, ids: [item.id, ...(marker.action === 'superseded' && item.supersedes ? [item.supersedes] : [])],
+      detail: detail ?? item.heldFor,
+    });
+  }
+
+  private rememberUnlocked(input: RememberInput, now = new Date(), opts: { neighbours?: Hit[]; operation?: RememberOperation } = {}): RememberResult {
     const body = input.body.trim();
     if (!body) throw new Error('body is required');
     if (!isFacet(input.facet)) throw new Error(`unknown facet: ${String(input.facet)}`);
@@ -577,7 +743,7 @@ export class Vault {
         ...(e.untrusted ? { untrusted: true } : {}),
       }));
     const item: Item = {
-      id: newId(now),
+      id: opts.operation?.id ?? newId(now),
       title: (input.title?.trim() || body.split('\n')[0]!).slice(0, 120),
       body,
       kind,
@@ -619,7 +785,7 @@ export class Vault {
 
     let superseded: Item | undefined;
     if (supersedesId) {
-      const old = this.index.get(supersedesId);
+      const old = opts.operation ? this.getCurrent(supersedesId) : this.index.get(supersedesId);
       if (!old) throw new Error(`supersedes: no item ${supersedesId}`);
       if (old.item.status !== 'active' && old.item.status !== 'hypothesis') {
         throw new Error(`supersedes: item ${supersedesId} is ${old.item.status}`);
@@ -667,14 +833,31 @@ export class Vault {
       ...similar.filter((n) => n.verdict === 'conflict').map((n) => n.item.id),
     ])];
 
-    this.write(item, this.pathFor(item));
+    const held = heldFor ? { reason: heldFor, excerpt: finding?.excerpt } : undefined;
+    const operation = opts.operation;
+    const path = this.pathFor(item);
+    if (operation && superseded) {
+      // Keep the new side private and held until the old side and its dependent flags are durable.
+      const staged: Item = { ...item, status: 'hypothesis', visibility: 'vault', heldFor: ARCHIVE_PENDING };
+      this.write(staged, path, 'archive-stage', { key: operation.key, action: 'staged' });
+      this.operationActivity(staged, operation.key);
+      this.batchIds?.add(item.id);
+      const finished = this.finishReplacement({ item: staged, path: this.rel(path) }, input, operation, now, false);
+      return { item: finished.item ?? staged, similar, superseded: finished.action === 'superseded' ? superseded : undefined, flagged: [] };
+    }
+    this.write(item, path, operation ? 'remember' : undefined, operation ? {
+      key: operation.key, action: held ? 'held' : item.conflicts.length ? 'conflict' : 'created',
+    } : undefined);
     this.batchIds?.add(item.id);
     let flagged: string[] = [];
     if (superseded) {
       this.write(superseded, join(this.root, this.index.get(superseded.id)!.path), 'supersede');
       flagged = this.flagDependents(superseded.id, ts);
     }
-    const held = heldFor ? { reason: heldFor, excerpt: finding?.excerpt } : undefined;
+    if (operation) {
+      this.operationActivity(item, operation.key);
+      return { item, similar, flagged, held };
+    }
     this.activity({
       action: held ? 'held' : 'remember', actor: input.source, ids: [item.id, ...(superseded ? [superseded.id] : [])],
       detail: [held?.reason, superseded ? `替代 ${superseded.id}` : '', item.conflicts.length ? `冲突 ${item.conflicts.join(',')}` : '']
@@ -684,14 +867,114 @@ export class Vault {
   }
 
   /** Evidence a record rests on changed: mark the records citing it for review. */
-  private flagDependents(id: string, ts: string): string[] {
+  private flagDependents(id: string, ts: string, operationKey?: string): string[] {
     const out: string[] = [];
     for (const dep of this.index.dependents(`item:${id}`)) {
+      if (operationKey) {
+        const prior = this.operationSnapshot(dep.item.id, operationKey);
+        if (prior?.operation.action === 'dependency-review') {
+          this.operationActivity(prior.item, operationKey, true, id);
+          continue;
+        }
+      }
       if (dep.item.needsReview || !['active', 'hypothesis'].includes(dep.item.status)) continue;
-      this.write({ ...dep.item, needsReview: true, updated: ts }, join(this.root, dep.path), 'needs-review');
+      const flagged = { ...dep.item, needsReview: true, updated: ts };
+      this.write(flagged, join(this.root, dep.path), 'needs-review', operationKey ? { key: operationKey, action: 'dependency-review' } : undefined);
+      if (operationKey) this.operationActivity(flagged, operationKey, false, id);
       out.push(dep.item.id);
     }
     return out;
+  }
+
+  private finishReplacement(
+    staged: FoundRecord, input: RememberInput, operation: RememberOperation, now: Date, replay: boolean,
+  ): RememberOnceResult {
+    const marker = operationOf(staged.item, operation.key);
+    if (marker?.action !== 'staged' || staged.item.heldFor !== ARCHIVE_PENDING || staged.item.rev !== marker.rev
+      || recordDigest(staged.item) !== marker.digest) return { action: 'review' };
+    if (replay) this.operationActivity(staged.item, operation.key, true);
+    const expected = operation.replacement;
+    const target = expected ? this.getCurrent(expected.id) : null;
+    const replacement = target && operationOf(target.item, operation.key);
+    const replaced = !!(target && replacement?.action === 'replaced' && target.item.rev === replacement.rev
+      && target.item.supersededBy === staged.item.id && recordDigest(target.item) === replacement.digest);
+    const ts = now.toISOString();
+    if (input.heldFor || !expected || input.supersedes !== expected.id || !target
+      || (!replaced && !matchesRecord(target.item, expected))) {
+      this.restoreUnfinishedTarget(staged.item, operation.key, now);
+      const item: Item = {
+        ...staged.item, supersedes: undefined, needsReview: true, updated: ts,
+        reviewReason: '待替代的记录或写入权限已变化', heldFor: input.heldFor ?? 'archive-target-changed',
+      };
+      this.write(item, join(this.root, staged.path), 'needs-review', { key: operation.key, action: 'review' });
+      this.operationActivity(item, operation.key);
+      return { action: 'review', item, recordId: item.id, revision: item.rev };
+    }
+    if (replaced) {
+      this.operationActivity(target.item, operation.key, true, staged.item.id);
+    } else {
+      const old: Item = {
+        ...target.item, status: 'superseded', supersededBy: staged.item.id, validTo: staged.item.created, updated: ts,
+      };
+      this.write(old, join(this.root, target.path), 'supersede', { key: operation.key, action: 'replaced' });
+      this.operationActivity(old, operation.key, false, staged.item.id);
+    }
+    this.flagDependents(target.item.id, ts, operation.key);
+    const item: Item = { ...staged.item, status: 'active', heldFor: undefined, visibility: input.visibility ?? 'agents', updated: ts };
+    this.write(item, join(this.root, staged.path), 'remember', { key: operation.key, action: 'superseded' });
+    this.operationActivity(item, operation.key);
+    return { action: 'superseded', item, recordId: item.id, revision: item.rev };
+  }
+
+  private restoreUnfinishedTarget(staged: Item, key: string, now: Date): void {
+    const targetId = staged.supersedes;
+    if (!targetId) return;
+    const target = this.getCurrent(targetId);
+    const marker = target && operationOf(target.item, key);
+    if (!target || !marker || !matchesRecord(target.item, { id: targetId, rev: marker.rev, digest: marker.digest ?? '' })) return;
+    if (marker.action === 'replacement-restored') {
+      this.operationActivity(target.item, key, true, staged.id);
+    } else {
+      if (marker.action !== 'replaced' || target.item.supersededBy !== staged.id
+        || !this.restoreBeforeOperation(target, marker, 'replacement-restored', now, staged.id)) return;
+    }
+    for (const dependency of this.index.dependents(`item:${targetId}`)) {
+      const current = this.getCurrent(dependency.item.id);
+      const flag = current && operationOf(current.item, key);
+      if (!current || !flag) continue;
+      if (flag.action === 'dependency-restored') this.operationActivity(current.item, key, true, targetId);
+      if (flag.action === 'dependency-review' && matchesRecord(current.item, { id: current.item.id, rev: flag.rev, digest: flag.digest ?? '' })) {
+        this.restoreBeforeOperation(current, flag, 'dependency-restored', now, targetId);
+      }
+    }
+  }
+
+  private restoreBeforeOperation(
+    target: FoundRecord, marker: RecordOperation, action: 'replacement-restored' | 'dependency-restored', now: Date, relatedId: string,
+  ): boolean {
+    const previous = this.history.list(target.item.id).reverse().find((revision) => revision.rev === marker.rev - 1);
+    const restored = previous && parseItem(previous.text, target.item.space);
+    if (!restored) return false;
+    const item: Item = { ...restored, updated: now.toISOString() };
+    this.write(item, join(this.root, target.path), 'archive-restore', { key: marker.key, action });
+    this.operationActivity(item, marker.key, false, relatedId);
+    return true;
+  }
+
+  /** Roll back an incomplete replacement on source cancellation. Finalized records keep their history. */
+  cancelExtractionOperations(operationId: string, count = APP_EXTRACTION_SLOTS): void {
+    this.locked(() => this.batch(() => {
+      const now = new Date();
+      for (let slot = 0; slot < count; slot += 1) {
+        const { key, id } = appExtractionSlot(operationId, slot);
+        const prior = this.operationSnapshot(id, key);
+        if (prior?.operation.action !== 'staged') continue;
+        this.restoreUnfinishedTarget(prior.item, key, now);
+        const current = this.getCurrent(id);
+        if (current && current.item.heldFor === ARCHIVE_PENDING && current.item.rev === prior.operation.rev
+          && recordDigest(current.item) === prior.operation.digest) this.forgetUnlocked(id, { hard: true }, now);
+      }
+    }));
   }
 
   private mustGet(id: string): { item: Item; path: string } {
@@ -713,6 +996,7 @@ export class Vault {
       mayPromote?: boolean;
       /** Scan the quote for injection-shaped content. Default true. */
       scan?: boolean;
+      operationKey?: string;
     } = {},
   ): { item: Item; promoted: boolean } {
     const found = this.mustGet(id);
@@ -741,8 +1025,7 @@ export class Vault {
       const promoted = item.status === 'hypothesis' && !item.heldFor
         && (isGuessedTrait(item) ? traitEstablished(item) : independentEvidence(item) >= PROMOTE_AT_EVIDENCE);
       if (promoted) item.status = 'active';
-      this.write(item, join(this.root, found.path), 'support');
-      this.activity({ action: promoted ? 'promote' : 'support', ids: [id], detail: ref });
+      this.writeSupport(item, found.path, ref, promoted, opts.operationKey);
       return { item, promoted };
     }
     const item: Item = {
@@ -753,9 +1036,14 @@ export class Vault {
     const promoted = item.status === 'hypothesis' && !item.heldFor && !untrusted
       && (isGuessedTrait(item) ? traitEstablished(item) : independentEvidence(item) >= PROMOTE_AT_EVIDENCE);
     if (promoted) item.status = 'active';
-    this.write(item, join(this.root, found.path), 'support');
-    this.activity({ action: promoted ? 'promote' : 'support', ids: [id], detail: ref });
+    this.writeSupport(item, found.path, ref, promoted, opts.operationKey);
     return { item, promoted };
+  }
+
+  private writeSupport(item: Item, path: string, ref: string, promoted: boolean, key?: string): void {
+    this.write(item, join(this.root, path), 'support', key ? { key, action: 'reinforced', ...(promoted ? { promoted: true } : {}) } : undefined);
+    if (key) this.operationActivity(item, key, false, ref);
+    else this.activity({ action: promoted ? 'promote' : 'support', ids: [item.id], detail: ref });
   }
 
   /** The user says it is true: believed from now on, conflicts and review flags cleared. */
@@ -850,6 +1138,47 @@ export class Vault {
 
   remember(input: RememberInput, now = new Date(), opts: { neighbours?: Hit[] } = {}): RememberResult {
     return this.locked(() => this.rememberUnlocked(input, now, opts));
+  }
+
+  /** Create one reserved record, or recover its original action after an interrupted app write. */
+  rememberOnce(input: RememberInput, operation: RememberOperation, now = new Date(), opts: { allowCreate?: boolean } = {}): RememberOnceResult {
+    if (!/^[a-f0-9]{64}$/.test(operation.key) || !/^[a-z0-9][a-z0-9-]{7,79}$/.test(operation.id)) {
+      throw new Error('invalid record operation');
+    }
+    if (!isValidSpace(input.space) || !isFacet(input.facet)) throw new Error('invalid record location');
+    return this.locked(() => {
+      if (!this.batchIds) this.index.sync();
+      const current = this.getCurrent(operation.id);
+      const prior = this.operationSnapshot(operation.id, operation.key);
+      if (prior?.operation.action === 'staged') {
+        if (current && current.item.rev === prior.operation.rev && recordDigest(current.item) === prior.operation.digest) {
+          return this.finishReplacement(current, input, operation, now, true);
+        }
+        this.restoreUnfinishedTarget(prior.item, operation.key, now);
+        return { action: 'review' };
+      }
+      const resultOf = (item: Item, action: RecordOperation['action'], rev: number, live: boolean): RememberOnceResult => {
+        if (action !== 'created' && action !== 'held' && action !== 'conflict' && action !== 'superseded' && action !== 'review') {
+          return { action: 'review' };
+        }
+        return { action, recordId: item.id, revision: rev, ...(live ? { item } : {}) };
+      };
+      if (prior) {
+        this.operationActivity(prior.item, operation.key, true);
+        return resultOf(prior.item, prior.operation.action, prior.operation.rev, !!current);
+      }
+      // A user hard-delete or hand-delete must never be turned into a new note by replay.
+      if (opts.allowCreate === false || current || this.history.list(operation.id).length || existsSync(this.pathFor({
+        id: operation.id, facet: input.facet, space: input.space,
+      }))) return { action: 'review' };
+      if (input.supersedes) {
+        const target = this.getCurrent(input.supersedes);
+        if (!target || !operation.replacement || !matchesRecord(target.item, operation.replacement)) return { action: 'review' };
+      }
+      const { item } = this.rememberUnlocked(input, now, { operation });
+      const applied = operationOf(item, operation.key);
+      return applied ? resultOf(item, applied.action, applied.rev, true) : { action: 'review' };
+    });
   }
 
   confirm(id: string, now = new Date()): Item {
@@ -1013,6 +1342,27 @@ export class Vault {
     return this.locked(() => this.supportUnlocked(id, evidence, now, opts));
   }
 
+  /** Reinforce the frozen revision at most once. Keep the recorded result when it was later changed by the user. */
+  supportOnce(
+    target: ExpectedRecord, key: string, evidence: Evidence, now = new Date(), opts: { mayPromote?: boolean; allowApply?: boolean } = {},
+  ): { action: 'reinforced' | 'duplicate' | 'review'; item?: Item; recordId?: string; revision?: number } {
+    if (!/^[a-f0-9]{64}$/.test(key)) throw new Error('invalid record operation');
+    return this.locked(() => {
+      const current = this.getCurrent(target.id);
+      const prior = this.operationSnapshot(target.id, key);
+      if (prior?.operation.action === 'reinforced') {
+        this.operationActivity(prior.item, key, true, evidence.ref);
+        return { action: 'reinforced', item: current && opts.allowApply !== false ? prior.item : undefined, recordId: target.id, revision: prior.operation.rev };
+      }
+      if (opts.allowApply === false || !current || !matchesRecord(current.item, target) || !['active', 'hypothesis'].includes(current.item.status)) {
+        return { action: 'review' };
+      }
+      const { item } = this.supportUnlocked(target.id, evidence, now, { mayPromote: opts.mayPromote, operationKey: key });
+      const marker = operationOf(item, key);
+      return marker ? { action: 'reinforced', item, recordId: target.id, revision: marker.rev } : { action: 'duplicate' };
+    });
+  }
+
   /** Merge duplicate `dropId` into `keepId`: combine evidence/tags/contexts and mark `dropId` superseded. */
   mergeDuplicate(keepId: string, dropId: string, now = new Date()): Item {
     if (keepId === dropId) throw new Error('cannot merge a record into itself');
@@ -1156,6 +1506,7 @@ export class Vault {
   }
 
   receipt(r: Omit<Receipt, 'ts'>): void {
+    if (this.memoryView) return;
     try {
       appendJsonlWithRotation(statePath(this.root, 'receipts.jsonl'), `${JSON.stringify({ ts: new Date().toISOString(), ...r })}\n`);
     } catch { /* receipts are best-effort */ }

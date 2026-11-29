@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { rpc } from './api';
 import { ChatView } from './views/ChatView';
 import { ConnectView } from './views/ConnectView';
@@ -16,20 +16,24 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [busyInit, setBusyInit] = useState(false);
   const [err, setErr] = useState('');
+  const pulseRequest = useRef(0);
 
   const refreshPulse = useCallback(async () => {
+    const request = ++pulseRequest.current;
     try {
       const p = await rpc<any>('getPulse');
+      if (request !== pulseRequest.current) return;
       setPulse(p);
       if (p?.pendingOAuthCount > 0) {
         const c = await rpc<any>('getConnectorOverview');
+        if (request !== pulseRequest.current) return;
         setOauthRequests(c.pendingRequests ?? []);
       } else {
         setOauthRequests([]);
       }
       setErr('');
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      if (request === pulseRequest.current) setErr(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
@@ -179,7 +183,7 @@ export default function App() {
           </div>
         ) : (
           <>
-            {tab === 'chat' && <ChatView pulse={pulse} onRefreshPulse={() => void refreshPulse()} onNavigate={navigate} />}
+            {tab === 'chat' && <ChatView key={pulse?.vaultRoot} pulse={pulse} onRefreshPulse={refreshPulse} onNavigate={navigate} />}
             {tab === 'governance' && <GovernanceView initialSub={govSub} onRefreshPulse={() => void refreshPulse()} />}
             {tab === 'memories' && <MemoryView onRefreshPulse={() => void refreshPulse()} />}
             {tab === 'connect' && <ConnectView onRefreshPulse={() => void refreshPulse()} />}

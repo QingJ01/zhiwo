@@ -1,14 +1,10 @@
 import electron = require('electron');
+import type { ChatCommand, ChatCommands, DesktopBridge, DesktopChatEvent, ScopedChatRequest } from '../shared/chat.js' with { 'resolution-mode': 'import' };
 
 const { contextBridge, ipcRenderer } = electron;
 
-export interface DesktopBridge {
-  invoke<T = unknown>(action: string, payload?: unknown): Promise<T>;
-  streamChat<T = unknown>(opts: unknown, onDelta: (delta: string) => void): Promise<T>;
-  onEvent(cb: (ev: { type: string; data?: unknown }) => void): () => void;
-  pickPath(mode: 'dir' | 'file'): Promise<string | null>;
-  openExternal(url: string): Promise<void>;
-}
+const chatRequest = <K extends ChatCommand>(action: K, request: ScopedChatRequest<K>): Promise<ChatCommands[K]['result']> =>
+  ipcRenderer.invoke('zhiwo:chat-turn', action, request);
 
 const bridge: DesktopBridge = {
   invoke: (action, payload) => ipcRenderer.invoke('zhiwo:invoke', action, payload),
@@ -33,6 +29,22 @@ const bridge: DesktopBridge = {
     ipcRenderer.on('zhiwo:event', listener);
     return () => { ipcRenderer.removeListener('zhiwo:event', listener); };
   },
+  submitChatTurn: (request) => chatRequest('submit', request),
+  getChatTurn: (request) => chatRequest('get', request),
+  getChatHistory: (request) => chatRequest('history', request),
+  listChatHistory: (vaultRoot) => chatRequest('list', { vaultRoot, input: null }),
+  stopChatTurn: (request) => chatRequest('stop', request),
+  retryChatTurn: (request) => chatRequest('retry', request),
+  retryChatExtraction: (request) => chatRequest('retryExtraction', request),
+  discardIncognitoChat: (request) => chatRequest('discardIncognito', request),
+  onChatTurnEvent: (cb) => {
+    const listener = (_event: unknown, event: DesktopChatEvent) => {
+      if (event && typeof event.type === 'string') cb(event);
+    };
+    ipcRenderer.on('zhiwo:chat-turn-event', listener);
+    return () => { ipcRenderer.removeListener('zhiwo:chat-turn-event', listener); };
+  },
+  actOnChatCard: (action) => ipcRenderer.invoke('zhiwo:chat-card', action),
   pickPath: (mode) => ipcRenderer.invoke('zhiwo:pick-path', mode),
   openExternal: (url) => ipcRenderer.invoke('zhiwo:open-external', url),
 };

@@ -3,9 +3,9 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { OpsStore, Vault, drainCaptureQueue, enqueueCapture, failedCaptures, isLlmLocal, pendingCaptures, pipelineStatus, planBackfill, spaceForCwd, processSources, runBackfill, type ClientPolicy, type Embedder, type LlmCall, type Turn } from './index.js';
+import { OpsStore, Vault, drainCaptureQueue, enqueueCapture, failedCaptures, isLlmLocal, pendingCaptures, pipelineStatus, planBackfill, planInternalize, spaceForCwd, processSources, runBackfill, type ClientPolicy, type Embedder, type LlmCall, type Turn } from './index.js';
 import { servedFilter } from './compile.js';
-import { EXTRACT_VERSION, hasPendingWork } from './pipeline.js';
+import { EXTRACT_VERSION, hasPendingWork, remainingWork } from './pipeline.js';
 
 let root: string;
 let home: string;
@@ -40,6 +40,47 @@ const echoLlm = (calls: string[] = []): LlmCall => async (prompt) => {
 };
 
 describe('processing pipeline', () => {
+  it('retains the legacy App backlog and never selects its native continuation for window extraction', async () => {
+    const conversation = 'same-app-conversation';
+    ingest(conversation, [t('user', '我习惯给草图画箭头')], { client: 'app', channel: 'manual', conversation });
+    const own = vault.sources.acceptAppTurn({
+      conversationId: conversation, turnId: 'native-turn', intent: 'capture', segments: [{ role: 'user', text: '我喜欢用纸画草图' }],
+    });
+    const native = vault.sources.get('app', own.sourceId)!;
+    const nativeKey = `app:${native.id}`;
+    expect(native).toMatchObject({ extract: true, extractionOwner: 'app-turn', conversation });
+    const ops = OpsStore.for(vault);
+    try {
+      expect(remainingWork(native, ops)).toEqual({ windows: 0, tokens: 0, failed: false });
+      ops.put({ source: nativeKey, cursor: 1, version: 'old', lastHash: null, attempts: 0, error: null });
+    } finally { ops.close(); }
+
+    const calls: string[] = [];
+    const llm = echoLlm(calls);
+    expect(hasPendingWork(vault)).toBe(true);
+    expect(pipelineStatus(vault, { includeParked: true })).toMatchObject({ sources: 1, pending: 1, outdated: 0 });
+    expect((await processSources(vault, { llm, only: native.id, includeParked: true, rerunOutdated: true })).windows).toBe(0);
+    expect((await processSources(vault, { llm, onlyKeys: new Set([nativeKey]), rerunOutdated: true })).windows).toBe(0);
+    expect(calls).toHaveLength(0);
+    expect((await processSources(vault, { llm, includeParked: true, rerunOutdated: true })).windows).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain('给草图画箭头');
+    expect(calls[0]).not.toContain('我喜欢用纸画草图');
+    expect(hasPendingWork(vault)).toBe(false);
+    expect(pipelineStatus(vault)).toMatchObject({ sources: 1, pending: 0, caughtUp: 1, outdated: 0 });
+    expect((await processSources(vault, { llm })).windows).toBe(0);
+  });
+
+  it('excludes marked replicas even when a backfill planner would normally choose the source', async () => {
+    vault.sources.ingestSynced({
+      id: 'remote-app-source', client: 'app', channel: 'backfill', kind: 'chat', fidelity: 'verbatim',
+      occurredAt: '2026-11-28T10:00:00.000Z', space: 'personal', ended: true, extract: false,
+    }, [t('user', '我一直习惯用蓝色墨水写工作笔记')], 'app-turn');
+    expect(vault.sources.get('app', 'remote-app-source')?.extractionOwner).toBe('app-turn');
+    expect(planInternalize(vault, { minScore: 0 }).selected).toEqual([]);
+    expect((await processSources(vault, { llm: echoLlm(), includeParked: true })).windows).toBe(0);
+  });
+
   it('never processes archival-only sources, even when explicitly selected', async () => {
     ingest('archive', [t('user', 'ARCHIVE_PRIVATE_MARKER')], { visibility: 'vault', extract: true });
     const calls: string[] = [];

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 
 /**
@@ -26,4 +27,34 @@ export function dshTranscriptFile(root: string, sessionId: string): string {
 /** The lock every mutation of the vault holds (see lock.ts). One path, so every writer contends on the same file. */
 export function writeLockPath(root: string): string {
   return statePath(root, 'write.lock');
+}
+
+interface AppExtractionIdentity {
+  sourceId: string;
+  sourceGeneration: number;
+  turnId: string;
+  digest: string;
+}
+
+/** Archive work belongs to an exact version of a locally accepted app turn. */
+export function appExtractionOperationId(turn: AppExtractionIdentity): string {
+  return createHash('sha256').update(JSON.stringify([
+    turn.sourceId, turn.sourceGeneration, turn.turnId, turn.digest,
+  ])).digest('hex');
+}
+
+export function appExtractionPlanDirectory(root: string): string {
+  return statePath(root, 'app-extract');
+}
+
+export const APP_EXTRACTION_SLOTS = 20;
+
+/** Addresses a candidate's record and recovery effects independently of the operation manifest. */
+export function appExtractionSlot(operationId: string, index: number): { key: string; id: string } {
+  const key = createHash('sha256').update(JSON.stringify([operationId, index])).digest('hex');
+  return { key, id: `archive-${key.slice(0, 32)}` };
+}
+
+export function appExtractionPlanPath(root: string, turn: AppExtractionIdentity): string {
+  return join(appExtractionPlanDirectory(root), `${appExtractionOperationId(turn)}.md`);
 }

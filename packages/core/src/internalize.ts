@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { EntityStore, mentions, type Entity, type EntityKind } from './entities.js';
 import { completeJSON, isLlmConfigured, isLlmLocal } from './lib/llmClient.js';
 import type { Embedder } from './lib/embedClient.js';
-import { OpsStore, processSources, remainingWork, sourceKey, type ProcessOptions, type ProcessResult } from './pipeline.js';
+import { OpsStore, processSources, remainingWork, sourceKey, usesExtractionWindows, type ProcessOptions, type ProcessResult } from './pipeline.js';
 import type { Source } from './sources.js';
 import { extractArray, isValidContext, PROCESSABLE, SELF_FACETS, SERVABLE, type Facet, type Item, type LlmCall } from './types.js';
 import type { Vault } from './vault.js';
@@ -120,7 +120,7 @@ export function planInternalize(vault: Vault, opts: PlanOptions = {}): Internali
   let skippedLocalOnly = 0;
   try {
     for (const env of vault.sources.list()) {
-      if (!PROCESSABLE.has(env.visibility) || env.extract || (env.channel !== 'import' && env.channel !== 'backfill')) continue;
+      if (!usesExtractionWindows(env) || !PROCESSABLE.has(env.visibility) || env.extract || (env.channel !== 'import' && env.channel !== 'backfill')) continue;
       if (opts.clients?.length && !opts.clients.includes(env.client)) continue;
       if (env.localOnly && !localAllowed) { skippedLocalOnly += 1; continue; }
       const s = vault.sources.get(env.client, env.id);

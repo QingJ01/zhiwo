@@ -6,6 +6,7 @@
  */
 export { DEFAULT_BACKFILL_DAYS, planBackfill, runBackfill } from './backfill.js';
 export type * from './backfill.js';
+export { deviceTimeZone } from './calendar.js';
 export { captureEvent, drainCaptureQueue, enqueueCapture, failedCaptures, isCaptureClient, pendingCaptures, spaceForCwd } from './capture.js';
 export type * from './capture.js';
 export { compileContext, compileMe, compileSession } from './compile.js';
@@ -30,10 +31,14 @@ export { ENTITY_KINDS, EntityStore, entityPage, suggestEntities, writeEntityPage
 export type * from './entities.js';
 export { importAgentDocsInVault, planChatImport, readAgentDocs, runChatImport } from './exports.js';
 export type * from './exports.js';
-export { discoverRuleFiles, extract, importDrafts, parseImport } from './extract.js';
+export {
+  applyPreparedExtraction, cancelPreparedExtraction, checkExtractionModelRecords, discoverRuleFiles,
+  extract, importDrafts, isPreparedExtraction, parseImport, prepareExtraction, preparedExtractionOutcomes,
+} from './extract.js';
 export type * from './extract.js';
 export { planDocImport, readFeishuConfig, runDocImport, saveFeishuConfig, syncFeishu } from './feishu.js';
 export type * from './feishu.js';
+export { atomicWrite } from './fsutil.js';
 export { applyBatchForget, getLastBatchSummary, planBatchForget, undoLastBatch } from './govern.js';
 export type * from './govern.js';
 export { BUILTIN_TRUSTED, permissionsOf, scanMemoryText } from './guard.js';
@@ -44,11 +49,17 @@ export { compileJournalDay, listJournalDays, writeJournalViews } from './journal
 export type * from './journal.js';
 export { consolidateEntities, internalize, planInternalize } from './internalize.js';
 export type * from './internalize.js';
-export { dshTranscriptFile, dshTranscriptsPath, statePath } from './layout.js';
+export {
+  appExtractionOperationId, appExtractionPlanDirectory, appExtractionPlanPath,
+  dshTranscriptFile, dshTranscriptsPath, statePath,
+} from './layout.js';
 export type * from './lib/contradictionGuards.js';
 export { embedConfigFromEnv, embedderFromEnv } from './lib/embedClient.js';
 export type * from './lib/embedClient.js';
-export { LLM_CONFIG, LlmNotConfiguredError, completeJSON, isLlmConfigured, isLlmLocal, streamChat } from './lib/llmClient.js';
+export {
+  LLM_CONFIG, LlmNotConfiguredError, completeJSON, isLlmConfigured, isLlmLocal, isLocalEndpoint,
+  llmChatRequestFromEnv, llmConfigForEnv, modelOutputSanitizer, streamChat, stripModelThinking,
+} from './lib/llmClient.js';
 export type * from './lib/llmClient.js';
 export { sanitizeQuery } from './lib/querySanitizer.js';
 export type * from './lib/querySanitizer.js';
@@ -56,6 +67,7 @@ export { confidence, isDeliverable, standing } from './lifecycle.js';
 export type * from './lifecycle.js';
 export { tryLock } from './lock.js';
 export type * from './lock.js';
+export { recordDigest } from './markdown.js';
 export { OpsStore, hasPendingWork, pipelineStatus, processSources } from './pipeline.js';
 export type * from './pipeline.js';
 export { defaultSpaceFor, projectFromSlug, resolveProject, slugify } from './project.js';
@@ -68,10 +80,11 @@ export { VectorCache, embedText, ensureEmbedded, rememberSemantic } from './sema
 export type * from './semantic.js';
 export { SkillStore, importSkillDir } from './skills.js';
 export type * from './skills.js';
+export { appExtractionAllowed, renderForExtraction } from './sources.js';
 export type * from './sources.js';
 export { openDatabase } from './sqlite.js';
 export type * from './sqlite.js';
-export { applySyncBundle, collectSyncBundle, syncWithRemote } from './sync.js';
+export { APP_TURN_SYNC_CURSOR, APP_TURN_SYNC_HEADER, applySyncBundle, collectSyncBundle, syncWithRemote } from './sync.js';
 export type * from './sync.js';
 export { READ_TOOLS, parseAsOf, readReceipts, readsByClient, recallAsOf, searchSources, timeline, whenOf } from './time.js';
 export type * from './time.js';
@@ -81,7 +94,7 @@ export { TRANSCRIPT_CLIENTS } from './transcripts.js';
 export type * from './transcripts.js';
 export { BASES, FACETS, KINDS, PROFICIENCIES, SELF_FACETS, VISIBILITIES, isBasis, isFacet, isKind, isProficiency, isValidSpace } from './types.js';
 export type * from './types.js';
-export { Vault, defaultHome, loadEnvFile, parseEnvEntries, updateEnvFile } from './vault.js';
+export { Vault, defaultHome, loadEnvFile, modelEnvironmentForVault, parseEnvEntries, updateEnvFile } from './vault.js';
 export type * from './vault.js';
 export { acceptVoiceSamples, analyzeVoice, compileWriteLikeMe, listVoiceContexts, writeVoiceCard, writeVoicePage } from './voice.js';
 export type * from './voice.js';

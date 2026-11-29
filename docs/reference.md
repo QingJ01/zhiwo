@@ -28,6 +28,9 @@
     ├── index.sqlite           全文索引（含记录与来源层 FTS5）。可删，会自动重建
     ├── vectors.sqlite         向量缓存。可删，重建会重新调用嵌入接口
     ├── ops.sqlite             抽取进度。可删，代价是全部重新抽取
+    ├── app-turn-origin/       认证本机桌面来源。随本机备份，排除跨端同步
+    ├── app-extract/           桌面归档的候选清单，配合 app-extract.lock 接续未完成的操作
+    ├── app-runtime/           桌面问答的本机运行检查点
     ├── queue/                 采集钩子留下的请求，由 zhiwo process 取走
     ├── history.sqlite         每条记录的历史版本。只追加，**不能**从别处重建
     ├── activity.jsonl         活动日志（超限按 `.1` 轮换）。只追加，**不能**从别处重建
@@ -81,7 +84,7 @@ evidence:
 | 字段 | 取值 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `rev` | 正整数 | `1` | 修订号。每次经由 Zhiwo 的修改加一；你手改文件不加，但改动会记进历史 |
-| `id` | `yyyymmdd-8位十六进制` | 必填 | 全库唯一。重复的 id 只认先索引到的那个，`zhiwo reindex` 会列出被跳过的 |
+| `id` | 字符串 | 必填 | 全库唯一。普通写入使用日期和随机后缀，桌面归档及直接保存的笔记使用预留 ID。重复的 ID 只认先索引到的那个，`zhiwo reindex` 会列出被跳过的 |
 | `facet` | `voice` `behavior` `knowledge` `thinking` `preference` `people` `fact` `decision` `convention` `note` | 必填 | 这条记录是关于什么的 |
 | `kind` | `fact` `episode` `trait` | `fact` | 层：一条陈述 / 发生过的一件事 / 跨多次经历的稳定模式 |
 | `basis` | `stated` `corrected` `observed` `inferred` | `stated` | 怎么知道的。权威顺序：纠正 > 说过 > 观察 > 推断 |
@@ -93,7 +96,7 @@ evidence:
 | `applies_to` | 场合路径列表，如 `coding`、`writing/twitter` | 空 | 空表示通用。按路径前缀匹配 |
 | `evidence` | `{ref, quote?, at?, untrusted?}` 列表 | 空 | `ref` 可以是 `item:<id>`、`session:…`、`import:…`、`file:…` 或网址。相同的 `ref` 只算一份依据；`untrusted: true` 的依据以及 `item:` / `consolidate:` 依赖关联不计入独立依据、佐证时间或假设晋升；归纳不会把不受信任的依据转成有效依据 |
 | `conflicts` | 记录 id 列表 | 空 | 和哪些记录矛盾。只由你裁决 |
-| `held_for` | `untrusted-client:<客户端>`、`injection:<规则名>` | 无 | 被扣住的原因。有它的记录是假设，攒多少依据都不会生效，只有 `zhiwo confirm` 能放行 |
+| `held_for` | 字符串 | 无 | 扣留原因，如 `untrusted-client:<客户端>`、`injection:<规则名>` 或 `attribution:unverified`。有它的记录保持假设，通常经 `zhiwo confirm` 放行。归档替代操作的中间记录会暂时标为 `archive-pending` 并留在本机 |
 | `needs_review` | `true` | 无 | 它依据的记录被替代、撤回或忘记了，或经 `flag_memory` / `zhiwo flag` 标为待核实 |
 | `review_reason` | 字符串 | 无 | 标为待核实的原因说明（只给用户看，绝不原样拼接进 AI 提示词；`confirm` 或 `zhiwo flag --clear` 时清除） |
 | `confidence` | 0～1 | 无 | 手动指定可信度，覆盖计算值 |
@@ -101,6 +104,7 @@ evidence:
 | `event_date` | 日期 | 无 | 事情发生的日期（不是记录的日期） |
 | `valid_from` / `valid_to` | 时间 | 无 | 有效期。被替代或撤回时自动填 `valid_to` |
 | `supersedes` / `superseded_by` | 记录 id | 无 | 替代链 |
+| `record_operations` | `{key, action, rev, digest?, promoted?}` 列表 | 空 | 桌面恢复用的写入效果及修订摘要，供归档重试查验 |
 | `tags` | 字符串列表 | 空 | |
 
 没写的字段取默认值，所以早期版本的文件不用改写。
@@ -126,7 +130,7 @@ evidence:
 
 | 栏 | 是什么 | 怎么判断的 | 现在给 AI 吗 | 你一直不处理会怎样 |
 | --- | --- | --- | --- | --- |
-| 待放行 | 不受信任的客户端写的，或内容像一条指令 | 有 `held_for` | 不给 | 永远不生效，只有你确认才行 |
+| 待放行 | 客户端不受信任、内容像一条指令，或桌面归档找不到支持这项陈述的本人引句 | 有 `held_for` | 不给 | 需要你确认才生效 |
 | 假设 | 观察或推断出来的，只有一份依据 | `status: hypothesis`，没有 `held_for` | 不给 | 受信任的客户端在另一次对话里再提供一份独立依据，就自动成立 |
 | 冲突 | 和已有记录对不上 | `conflicts` 不为空 | 给，带「与其他记录有冲突」的标记，可信度减半 | 一直带着标记 |
 | 待复核 | 它依据的记录被替代、撤回或忘掉了 | `needs_review: true` | 给，带「依据已变化，待复核」的标记，可信度减半 | 一直带着标记 |
@@ -161,7 +165,7 @@ evidence:
 
 ## 来源层：`sources/`
 
-会话原文单独存放，和从中抽取出的记录分开。一份会话一个文件：
+会话原文单独存放。同一会话可以有多个来源文件，`conversation` 把它们关联起来。下面是一份采集来源的示例。
 
 ```markdown
 ---
@@ -232,6 +236,26 @@ redactions:
 `zhiwo backfill` 把磁盘上已有的会话（`~/.claude/projects/`、`$CODEX_HOME/sessions` 或 `~/.codex/sessions/`、`~/.cursor/projects/*/agent-transcripts/`、`~/.gemini/tmp/*/chats/`、`~/.gemini/antigravity*/brain/*/.system_generated/logs/`）存进来源层。默认最近 30 天、只存不抽取（`extract: false`）。先用 `--dry-run` 看范围、会隐去几处、全部抽取大约要多少 token。
 
 token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词和已有记录」算，输出按 600～4000 算（推理模型的思考也算输出）。用真实的推理模型在 6 段样例对话上核对过：输入估算偏低约 14%，实际总量落在估算区间内。
+
+### 桌面记录与问答
+
+桌面首页可以随手记录，也可以提问。一条普通速记在本机来源写入成功后显示“已收下”，随后即可输入下一条。此时原话可在本机会话中查看。归档结果随后显示为已记下的卡片、待确认的推断或本轮没有新增记忆。用 `? 关键词`、`/找 关键词` 可以直接查询已生效且有权读取的记忆。
+
+新桌面来源以 `extraction_owner: app-turn` 指定逐轮归档，`extract` 仍表示用户是否许可抽取。来源 frontmatter 的 `app_turn_version`、`app_turns` 保存序号、原话范围、问答和归档状态、候选操作及卡片引用。`app_turn_proof` 与本机认证材料共同决定该来源能否启动本地任务。普通采集和已有会话仍按原窗口游标处理。桌面续聊的新段与旧来源共享会话归属。同步带来的桌面来源只参与历史展示。
+
+同一轮用稳定的 `turnId` 提交。速记的接收状态和归档待办一起保存，问答在最终回复写成时一并保存待办。重新打开应用会接续归档。卡片重试独立于已完成的答复。仅本地来源等待本地模型，无痕输入与查询使用内存且不建立归档待办。手动直存笔记以及未配置模型时的已有笔记模式仍支持在本机立即保存。
+
+桌面轮次用 UTC 保存 `acceptedAt`，并在 `app_turns` 的 `timeZone` 保存接收时系统的 IANA 时区。归档用当时的当地日历解释“昨晚”等相对时间，跨时区重启仍用原时区。早期轮次缺少这个字段时，待归档内容沿用处理时设备的时区。手打的独立经历保留原句，绝对事件日期另存于 `event_date`。例如台北 11 月 30 日凌晨记录“昨晚吃了汉堡”，事件日期为 11 月 29 日。
+
+桌面单独查询 `? 昨天` 时，以查询当时的当地日期筛选已生效的事件。查询 `? 昨晚` 时，还要求记录中有晚间依据。带主题的关键词继续走原有检索，待确认、已撤回及无权限的记录仍遵守交付规则。
+
+桌面归档从本轮手打内容中核实引句，直接陈述可以用模型的概括生效，证据保留脱敏原话。例如手打“codex 很蠢”，可以记为“用户认为 Codex 很蠢”。从这句评价推断长期偏好或思维习惯，会生成待确认的假设。用户明确说“我长期偏好用纸笔画草图”时，这项偏好可以直接生效。如果模型额外写成“而不是用数字工具”，归档会保留用户原句。引用他人时保留主张者，粘贴内容和助手答复不能作为本人陈述的依据。
+
+Markdown 的写入效果和活动日志的 `operation` 用于在进程中断后恢复，重试沿用已保存计划的规则、动作和修订号。遇到已修改的目标时保留用户的版本，交由用户复核。
+
+桌面问答通过本机 Pi Durable 运行只读的 `recall` 和 `timeline`。一次用户问答可以有多次模型请求。问答回执中的 `appChat` 记录 `conversationId`、`turnId`、`attempt`、`request` 和 `toolCallId`，用于核对实际交付的记录版本。模型请求中途强制退出时，恢复原提交可能需要再次请求模型。完成的工具步骤可以复用，重试归档不会再次发送已完成的问答。协议需要保存完整推理文本时，在开始问答前选择文本路径。文本问答中途退出，可从已存的输入重试。
+
+Pi 的读取工具可以使用已有的记录向量。需要比对时，每次工具调用最多向获准的嵌入端点发送一次当前查询。尚未建立向量的记录仍可参与关键词检索。没有可用向量或接口失败时沿用关键词结果。无痕问答使用内存索引，含仅本地内容的对话只允许本地嵌入。
 
 ### 回看：那时候、时间线、原文
 
@@ -358,10 +382,10 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `ZHIWO_LLM_PROVIDER` | `anthropic`、`gemini`，或 `openai`（任何 OpenAI 兼容的 `/chat/completions`）。不填时按已有的 key 推断 |
 | `ZHIWO_LLM_API_KEY` | 不填时回退到 `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` |
 | `ZHIWO_LLM_MODEL` | 不填用该厂商的一个默认小模型 |
-| `ZHIWO_LLM_BASE_URL` | 兼容接口或本地服务的地址。本机地址不需要 key |
+| `ZHIWO_LLM_BASE_URL` | 兼容接口或本地服务的地址。OpenAI 兼容的本机接口可省略 key。本机模型请求禁用 HTTP 重定向 |
 | `ZHIWO_LLM_NO_JSON_MODE=1` | 接口不支持 `response_format` 时设置 |
-| `ZHIWO_LLM_MAX_TOKENS` | 输出额度的下限。推理模型先思考再回答，思考也占额度；输出被截断时会自动加倍重试一次，仍不够就调大它 |
-| `ZHIWO_LLM_EXTRA_BODY` | 一段 JSON，原样合并进请求体。用来传各家自己的参数，例如 `{"reasoning_effort":"low"}` |
+| `ZHIWO_LLM_MAX_TOKENS` | 输出额度的下限。抽取输出截断时会自动重试一次。桌面工具问答每次模型请求的输出上限为 2048 token |
+| `ZHIWO_LLM_EXTRA_BODY` | 合并进请求体的 JSON，用于传入厂商参数，例如 `{"reasoning_effort":"low"}`。指定工具、替换消息或使用需重放完整思考的设置时，桌面改用文字问答 |
 | `ZHIWO_EMBED_API_KEY` | 嵌入接口的 key。只有没设地址（即用 OpenAI 官方地址）时才回退到 `OPENAI_API_KEY`，不会把它发给别的主机 |
 | `ZHIWO_EMBED_BASE_URL` | 任何 OpenAI 兼容的 `/embeddings` 地址。本机地址不需要 key |
 | `ZHIWO_EMBED_MODEL` | 默认 `text-embedding-3-small` |
@@ -370,7 +394,11 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `ZHIWO_EMBED_MIN_SIM` | 可选，向量相似度的绝对下限。默认不用绝对值，见下方「向量结果的取舍」 |
 | `ZHIWO_EMBED_OFF=1` | 有 key 也不用向量 |
 
-已实测的组合：Cloudflare Workers AI 的 OpenAI 兼容接口（地址形如 `https://api.cloudflare.com/client/v4/accounts/<账号 id>/ai/v1`），LLM 用 DeepSeek 推理模型，嵌入用 `@cf/baai/bge-m3`。其他厂商只有模拟测试。
+桌面在请求时读取当前资料库的模型设置。工具问答可用 OpenAI 兼容、Anthropic Messages 和 Gemini GenerateContent 接口。开启需要重放完整思考的模式时（如 DeepSeek 的思考模式和 Claude 扩展思考）会走文字问答。恢复在途工具问答时会核对模型和接口设置，同一配置可继续使用轮换后的密钥。
+
+若兼容网关随工具调用一起返回推理内容，桌面会说明该轮停止的原因。此时仍可用「? 关键词」检索记忆，也可切换到支持独立工具调用的模型继续问答。
+
+原有模型调用已实测 Cloudflare Workers AI 的 OpenAI 兼容接口（`https://api.cloudflare.com/client/v4/accounts/<账号 id>/ai/v1`），LLM 用 DeepSeek 推理模型，嵌入用 `@cf/baai/bge-m3`。桌面工具协议使用脚本端点测试。
 
 ### 向量结果的取舍
 
@@ -515,6 +543,8 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `/.well-known/oauth-protected-resource[/mcp]` | 受保护资源元数据（RFC 9728） |
 | `/.well-known/oauth-authorization-server` | 授权服务器元数据（RFC 8414） |
 | `/oauth/register` `/oauth/authorize` `/oauth/token` `/oauth/revoke` | 动态客户端注册、授权页、换取和刷新 token、吊销 |
+
+桌面来源同步沿用现有授权。响应头 `x-zhiwo-app-turn-sources: 1` 宣告支持逐轮来源。拉取方用查询参数 `app_turn_since` 请求 `appTurnSources`，推送方先确认对端能力。新客户端分别在 `.zhiwo/sync.json` 记录 `lastAppTurnPull`、`lastAppTurnPush`。旧端仍可交换普通来源，暂缓的桌面来源可在升级后补传。对端只得到允许同步的转录与归属标记，本机运行状态、认证材料和记录的恢复操作键均留在原资料库。
 
 **谁能拿到 token。** 两种：`zhiwo token create <客户端名>` 手动创建（不过期，给个人 agent、脚本、别的机器）；或者网页端走 OAuth。授权页要输入 `zhiwo serve` 启动时打印的批准码，同一个客户端 10 分钟内错 5 次就暂停这个客户端，单个来源 IP 10 分钟内错 25 次也会暂停该 IP（不全局锁定其他正常用户），暂停会记进活动日志。知道地址的人可以注册客户端，但拿不到 token。
 

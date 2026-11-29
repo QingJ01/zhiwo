@@ -1,0 +1,14 @@
+{
+  "version": "1.7.0",
+  "packages": {
+    "chord": "sha512-/zBlRrJkNbw0dJ4OrUzk08PC48mzOIFZQKTUE1qxQUWoPlf/xms95lEigzC30MllS+k5qqih7Clg0cTzYgPs1w==",
+    "pi-ai": "sha512-iKryMlUYniwWbU7YU0uS7W0+cGd9c6oJ6PzRLOn8j4+1njG4c+BQq1cNawctx/npDqGeOx8ME7Gkgl6K6arPuw==",
+    "pi-durable": "sha512-qL9PlFfXrirBNt7QR2bjZfviN6ZVcsGTHEqaj6U4Lxqqx9Vtth7LyIuGNlG2chDKMr3/ABamH8qZ9ggMgTGDOQ==",
+    "pi-schema": "sha512-skji4McLg9jum3NFWzFa/4QRGEZhMGnSi3QL8b9VljJkc/QopH2/BFuGKI+VcEwYzKGwsd0I8RzvXGnZGfGltQ==",
+    "pi-telemetry": "sha512-QZkngqktohuFZ2TZuJSXDuUntld4sCMW1tkUPaD4moMEX/z1lwcjycXnd9ChO9HNxm/Jfo+UTiC+N2hkAF9b0w=="
+  },
+  "license": {
+    "url": "https://raw.githubusercontent.com/earendil-works/pi/v1.7.0/LICENSE",
+    "integrity": "sha512-IHXsz+DPGPOu2dTTXi4/M7G+gMj1+ju16FalgR2c8DpktnMqkFkHna724FerYXnGHeWqVItyauZ57lyN3j6BYg=="
+  }
+}

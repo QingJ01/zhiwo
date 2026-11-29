@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { LlmNotConfiguredError, LlmOutputError, completeJSON, isLlmConfigured, parseJson } from './llmClient.js';
+import { LlmNotConfiguredError, LlmOutputError, completeJSON, isLlmConfigured, isLlmLocal, parseJson, streamChat } from './llmClient.js';
 
 const KEYS = ['ZHIWO_LLM_PROVIDER', 'ZHIWO_LLM_MODEL', 'ZHIWO_LLM_API_KEY', 'ZHIWO_LLM_BASE_URL', 'ZHIWO_LLM_MAX_TOKENS', 'ZHIWO_LLM_EXTRA_BODY',
   'ZHIWO_LLM_NO_JSON_MODE', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY'];
@@ -90,5 +90,71 @@ describe('llmClient', () => {
     const seen: any = {};
     await completeJSON('p', { fetchImpl: fake({ choices: [{ message: { content: '{}' } }] }, seen), maxTokens: 2000 });
     expect(JSON.parse(seen.init.body)).toMatchObject({ max_tokens: 9000, reasoning_effort: 'low' });
+  });
+
+  it('isolates explicit request configuration and blocks redirects for local model payloads', async () => {
+    const capture: { url?: string; init?: RequestInit } = {};
+    const chat: typeof capture = {};
+    const local = { ZHIWO_LLM_MODEL: 'local-fixture', ZHIWO_LLM_BASE_URL: 'http://127.0.0.1:3134/v1' };
+    const remote = { ZHIWO_LLM_MODEL: 'remote-fixture', GEMINI_API_KEY: 'synthetic-gemini-key' };
+    const [json, text] = await Promise.all([
+      completeJSON('fixture', { env: local, fetchImpl: fake({ choices: [{ message: { content: '{}' } }] }, capture) }),
+      streamChat([{ role: 'user', content: 'fixture' }], () => {}, {
+        env: remote, fetchImpl: async (url, init) => {
+          chat.url = String(url);
+          chat.init = init;
+          return Response.json({ candidates: [{ content: { parts: [{ text: 'answer' }] } }] });
+        },
+      }),
+    ]);
+    expect(json).toEqual({});
+    expect(text).toMatchObject({ text: 'answer', model: 'remote-fixture', provider: 'gemini' });
+    expect(capture.url).toContain('127.0.0.1');
+    expect(capture.init?.redirect).toBe('error');
+    expect(chat.url).toContain('models/remote-fixture:streamGenerateContent');
+    expect(new Headers(chat.init?.headers).get('x-goog-api-key')).toBe('synthetic-gemini-key');
+    let localChat: RequestInit | undefined;
+    await streamChat([{ role: 'user', content: 'fixture' }], () => {}, {
+      env: local, fetchImpl: async (_url, init) => {
+        localChat = init;
+        return Response.json({ choices: [{ message: { content: 'local answer' } }] });
+      },
+    });
+    expect(localChat?.redirect).toBe('error');
+    expect(isLlmLocal(local)).toBe(true);
+    expect(isLlmLocal(remote)).toBe(false);
+    expect(isLlmConfigured()).toBe(false);
+  });
+
+  it('keeps fragmented model credentials and thinking out of text chat output and previews', async () => {
+    const key = 'synthetic-model-answer-key';
+    const deltas = [
+      'Before <th', 'ink>synthetic-private-thought</thi', 'nk> After ' + key.slice(0, 9), key.slice(9) + '.',
+    ];
+    const sse = deltas.map((content) => 'data: ' + JSON.stringify({ choices: [{ delta: { content } }] })).join('\n\n');
+    const visible: string[] = [];
+    const result = await streamChat([{ role: 'user', content: 'fixture' }], (delta) => visible.push(delta), {
+      env: { OPENAI_API_KEY: key },
+      fetchImpl: async () => new Response(sse, { headers: { 'content-type': 'text/event-stream' } }),
+    });
+    expect(result.text).toBe('Before  After [已隐去:api-key].');
+    expect(visible.join('')).toBe(result.text);
+    expect(visible[0]).toBe('Before ');
+  });
+
+  it('protects an extraction prompt and removes echoed credentials from parsed JSON', async () => {
+    const key = 'synthetic-extraction-key';
+    const seen: { init?: RequestInit } = {};
+    const result = await completeJSON('real prompt', {
+      env: { OPENAI_API_KEY: key, ZHIWO_LLM_EXTRA_BODY: '{"messages":[],"temperature":0.1}' },
+      protectInput: true,
+      fetchImpl: fake({ choices: [{ message: { content: JSON.stringify({ data: [
+        { body: 'Key ' + key, note: 'visible <think>synthetic reasoning' },
+      ] }) } }] }, seen),
+    });
+    expect(result).toEqual({ data: [{ body: 'Key [已隐去:api-key]', note: 'visible ' }] });
+    expect(JSON.parse(seen.init?.body as string)).toMatchObject({
+      messages: [{ role: 'user', content: 'real prompt' }], temperature: 0.1,
+    });
   });
 });

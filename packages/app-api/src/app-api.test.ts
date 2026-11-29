@@ -182,9 +182,10 @@ describe('@zhiwo/app-api', () => {
     let callNo = 0;
     const apiWithFetch = createAppApi({
       ...hooks,
-      fetchImpl: async () => {
+      fetchImpl: async (_url, init) => {
         callNo += 1;
         if (callNo === 1) {
+          expect(String(init?.body)).not.toContain('renderer-supplied-history');
           return new Response(
             new ReadableStream({
               start(c) {
@@ -218,10 +219,23 @@ describe('@zhiwo/app-api', () => {
       },
     });
 
+    for (const prefix of ['?', '？', '/找', '/recall', '/search']) {
+      const result = await apiWithFetch.streamAppChat({
+        conversationId: 'explicit-lookup',
+        messages: [{ role: 'user', content: `${prefix} 回归测试` }],
+      });
+      expect(result.usedMemories.map((item) => item.id)).toContain(noteTurn.savedCards[0]?.id);
+    }
+    expect(callNo).toBe(0);
+    expect(await apiWithFetch.getAppChat('explicit-lookup')).toBeNull();
+
     const deltas: string[] = [];
     const live = await apiWithFetch.streamAppChat({
       conversationId: 'conv-1',
-      messages: [{ role: 'user', content: '以后我们的服务部署统一用 Docker Compose' }],
+      messages: [
+        { role: 'assistant', content: 'renderer-supplied-history' },
+        { role: 'user', content: '以后我们的服务部署统一用 Docker Compose' },
+      ],
     }, (d) => deltas.push(d));
     expect(live.reply).toBe('好的，记下了。');
     expect(deltas).toEqual(['好的，', '记下了。']);
@@ -236,6 +250,96 @@ describe('@zhiwo/app-api', () => {
     });
     expect(incog.incognito).toBe(true);
     expect(await apiWithFetch.getAppChat('conv-incog')).toBeNull();
+  });
+
+  it('resumes an interrupted text ask from authoritative history and returns the same terminal result on replay', async () => {
+    const payloads: { role: string; content: string }[][] = [];
+    const api = createAppApi({
+      ...hooks,
+      fetchImpl: async (_url, init) => {
+        payloads.push(JSON.parse(String(init?.body)).messages);
+        return new Response(JSON.stringify({ choices: [{ message: { content: `答复 ${payloads.length}` } }] }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    });
+    await api.saveModelSettings({ llm: { provider: 'openai', model: 'test', baseUrl: 'http://127.0.0.1:9999/v1' } });
+    const conversationId = 'text-recovery';
+    const first = await api.submitAppTurn({
+      conversationId, turnId: 'first', intent: 'ask', sourceOnly: true,
+      parts: [{ kind: 'typed', text: '第一问' }],
+    });
+    expect(first).toMatchObject({ status: 'ready', reply: '答复 1', extraction: 'skipped' });
+    const capture = await api.submitAppTurn({
+      conversationId, turnId: 'private-capture', intent: 'capture', sourceOnly: true,
+      parts: [{ kind: 'typed', text: '这句只保存在来源' }],
+    });
+    expect(capture).toMatchObject({ status: 'ready', extraction: 'skipped' });
+
+    const turnId = 'interrupted';
+    const vault = Vault.open(vaultDir);
+    try {
+      vault.sources.acceptAppTurn({
+        conversationId, turnId, intent: 'ask', engine: 'text', space: 'personal', extract: false,
+        segments: [{ role: 'user', text: '真正的追问' }],
+      });
+    } finally { vault.close(); }
+
+    await api.recoverAppChat();
+    expect(await api.getAppTurn({ conversationId, turnId })).toMatchObject({ status: 'interrupted' });
+    expect(payloads).toHaveLength(1);
+    const resumed = await api.retryAppTurn({ conversationId, turnId });
+    expect(resumed).toMatchObject({ status: 'ready', input: '真正的追问', reply: '答复 2' });
+    expect(payloads[1]?.map((message) => message.content).slice(1)).toEqual(['第一问', '答复 1', '真正的追问']);
+    expect(await api.submitAppTurn({
+      conversationId, turnId, intent: 'ask', sourceOnly: true,
+      parts: [{ kind: 'typed', text: '真正的追问' }],
+    })).toEqual(resumed);
+    expect(payloads).toHaveLength(2);
+    await api.disposeAppChat();
+  });
+
+  it('stores sanitized text replies across split deltas in both chat protocols', async () => {
+    const key = 'fixture-opaque-8NVnQa7PTxFXAcA';
+    const thought = 'UNPERSISTED_THOUGHT_FIXTURE';
+    const bodies: string[] = [];
+    const api = createAppApi({
+      ...hooks,
+      fetchImpl: async (_url, init) => {
+        const body = String(init?.body);
+        bodies.push(body);
+        if (!JSON.parse(body).stream) return Response.json({
+          choices: [{ message: { content: '{"memories":[]}' } }],
+        });
+        const chunks = ['<th', `ink>${thought}</think>`, '已完成 ', key.slice(0, 10), key.slice(10)];
+        const sse = chunks.map((content) => `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`).join('');
+        return new Response(sse + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    await api.saveModelSettings({ llm: { provider: 'openai', apiKey: key, model: 'test', baseUrl: 'http://127.0.0.1:9999/v1' } });
+
+    const legacyId = 'legacy-sanitized';
+    const legacy = await api.streamAppChat({
+      conversationId: legacyId, messages: [{ role: 'user', content: '请保存答复' }],
+    });
+    const conversationId = 'text-sanitized';
+    const native = await api.submitAppTurn({
+      conversationId, turnId: 'first', intent: 'ask', sourceOnly: true, parts: [{ kind: 'typed', text: '请保存答复' }],
+    });
+    await api.submitAppTurn({
+      conversationId, turnId: 'followup', intent: 'ask', sourceOnly: true, parts: [{ kind: 'typed', text: '请继续' }],
+    });
+
+    for (const reply of [legacy.reply, native.reply]) {
+      expect(reply).toContain('已完成');
+      expect(reply).not.toContain(key);
+      expect(reply).not.toContain(thought);
+    }
+    const saved = JSON.stringify([await api.getAppChat(legacyId), await api.getAppChatHistory({ conversationId })]);
+    for (const sensitive of [key, thought]) {
+      expect(saved).not.toContain(sensitive);
+      expect(bodies.join('\n')).not.toContain(sensitive);
+    }
   });
 
   it('supports rule/memory import, local doc import, Feishu incremental sync & export watch RPCs', async () => {

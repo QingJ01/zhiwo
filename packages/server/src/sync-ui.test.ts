@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { EntityStore, Vault, applyProposedNow, collectSyncBundle, syncWithRemote } from '@zhiwo/core';
+import { APP_TURN_SYNC_CURSOR, APP_TURN_SYNC_HEADER, EntityStore, Vault, applyProposedNow, applySyncBundle, collectSyncBundle, hasPendingWork, syncWithRemote, type SyncBundle } from '@zhiwo/core';
 import { startHttpServer, startUiServer, type HttpHandle, type PendingAuthRequest, type UiHandle } from './index.js';
 
 let rootA: string;
@@ -30,6 +30,129 @@ afterEach(async () => {
 });
 
 describe('/v1/sync/* cross-device incremental sync', () => {
+  it('defers native App sources for an old pull, then copies the shareable original without local job state', async () => {
+    const sender = Vault.open(rootA);
+    const receiver = Vault.open(rootB);
+    try {
+      const accept = (conversationId: string, text: string) => sender.sources.acceptAppTurn({
+        conversationId, turnId: 'test-turn', intent: 'capture', segments: [{ role: 'user', text }],
+      });
+      const shareable = accept('shared-app-chat', '我用纸画草图');
+      const local = accept('local-app-chat', '仅本地的草图原文');
+      const privateSource = accept('private-app-chat', '未分享的私密对话原文');
+      sender.sources.update(`app:${local.sourceId}`, { localOnly: true });
+      sender.sources.update(`app:${privateSource.sourceId}`, { visibility: 'vault' });
+      const marker = 'd'.repeat(64);
+      const record = sender.rememberOnce({
+        body: '同步后的公开记忆', facet: 'preference', space: 'personal', source: 'capture:app',
+      }, { key: marker, id: '20261128-aabbccdd' });
+      expect(record.item?.recordOperations?.[0]?.key).toBe(marker);
+      const publicSource = sender.sources.get('app', shareable.sourceId)!;
+
+      httpHandle = await startHttpServer({ root: rootA, port: 0, approvalCode: 'sync-code', embedder: null });
+      const { token } = httpHandle.auth.createPersonal('app');
+      const headers = { authorization: `Bearer ${token}` };
+      const pullUrl = `${httpHandle.url}/v1/sync/pull`;
+      const legacy = await fetch(`${pullUrl}?include_sources=1&since=2099-01-01`, { headers });
+      expect(legacy.status).toBe(200);
+      const oldBundle = await legacy.json() as SyncBundle;
+      expect(oldBundle.sources).toEqual([]);
+      expect(oldBundle.appTurnSources).toBeUndefined();
+      expect(oldBundle.serverTime).toBe(publicSource.updatedAt);
+
+      const modern = await fetch(`${pullUrl}?include_sources=1&${APP_TURN_SYNC_CURSOR}=`, { headers });
+      expect(modern.headers.get(APP_TURN_SYNC_HEADER)).toBe('1');
+      const modernBundle = await modern.json() as SyncBundle;
+      expect(modernBundle.appTurnSources).toEqual([expect.objectContaining({
+        id: shareable.sourceId, extractionOwner: 'app-turn', conversation: 'shared-app-chat', turns: publicSource.turns,
+      })]);
+      expect(JSON.stringify(modernBundle)).not.toMatch(/appTurns|appTurnProof|extractionState|record_operations|仅本地的草图原文|未分享的私密对话原文/);
+      expect(modernBundle.records[0]?.text).not.toContain(marker);
+
+      // A records-only sync advances the ordinary pointer before the opt-in copy of the source.
+      await syncWithRemote(receiver, { url: httpHandle.url, token, direction: 'pull' });
+      const pulled = await syncWithRemote(receiver, { url: httpHandle.url, token, direction: 'pull', includeSources: true });
+      expect(pulled.pulled?.sourcesAdded).toBe(1);
+      expect(receiver.sources.get('app', shareable.sourceId)).toMatchObject({ extractionOwner: 'app-turn', turns: publicSource.turns });
+      expect(receiver.get(record.recordId!)?.item.recordOperations).toBeUndefined();
+      expect(receiver.sources.listAppTurns()).toEqual([]);
+      expect(hasPendingWork(receiver)).toBe(false);
+
+      const originalRecord = sender.get(record.recordId!)!;
+      const incomingRecord = { ...modernBundle.records[0]!, text: readFileSync(join(rootA, originalRecord.path), 'utf8') };
+      expect(applySyncBundle(receiver, { ...modernBundle, records: [incomingRecord], appTurnSources: [] }).unchanged).toBe(1);
+
+      sender.sources.acceptAppTurn({
+        conversationId: 'shared-app-chat', turnId: 'second-turn', intent: 'capture', segments: [{ role: 'user', text: '我再画一张草图' }],
+      });
+      const updated = await syncWithRemote(receiver, { url: httpHandle.url, token, direction: 'pull', includeSources: true });
+      expect(updated.pulled?.sourcesAdded).toBe(1);
+      expect(applySyncBundle(receiver, { ...modernBundle, records: [], sources: [] }).keptLocal).toBe(1);
+      const full = sender.sources.get('app', shareable.sourceId)!;
+      expect(receiver.sources.get('app', shareable.sourceId)?.turns).toEqual(full.turns);
+
+      // A trusted peer cannot install local recovery metadata or replace the donor's native transcript.
+      const forged = {
+        ...modernBundle.appTurnSources![0]!,
+        turns: [{ role: 'user' as const, text: '远端企图替换原话' }],
+        appTurnProof: 'forged-local-proof',
+        appTurns: [{ turnId: 'forged-local-job' }],
+      };
+      expect(applySyncBundle(sender, { ...modernBundle, records: [], appTurnSources: [forged] }).keptLocal).toBe(1);
+      expect(sender.sources.get('app', shareable.sourceId)?.turns).toEqual(full.turns);
+      const mirror = { ...forged, id: 'external-synced-app-source' };
+      expect(applySyncBundle(receiver, { ...modernBundle, records: [], sources: [mirror], appTurnSources: [] }).skippedInvalid).toBe(1);
+      expect(applySyncBundle(receiver, { ...modernBundle, records: [], appTurnSources: [mirror] }).sourcesAdded).toBe(1);
+      const imported = receiver.sources.get('app', mirror.id)!;
+      expect(readFileSync(join(rootB, imported.path), 'utf8')).not.toMatch(/forged-local-proof|forged-local-job/);
+      expect(receiver.sources.listAppTurns()).toEqual([]);
+      expect(hasPendingWork(receiver)).toBe(false);
+    } finally {
+      sender.close();
+      receiver.close();
+    }
+  });
+
+  it('suspends App sources during push to an old peer and sends them after that peer upgrades', async () => {
+    const receiver = Vault.open(rootA);
+    const sender = Vault.open(rootB);
+    try {
+      const own = sender.sources.acceptAppTurn({
+        conversationId: 'push-app-chat', turnId: 'push-app-turn', intent: 'capture', segments: [{ role: 'user', text: '保留待传的草图' }],
+      });
+      sender.sources.ingest({
+        id: 'ordinary-source', client: 'claude-code', channel: 'hook', kind: 'chat', fidelity: 'verbatim',
+        occurredAt: '2026-11-28T10:00:00.000Z', space: 'personal', ended: true,
+      }, [{ role: 'user', text: '普通来源如常同步' }]);
+      httpHandle = await startHttpServer({ root: rootA, port: 0, approvalCode: 'sync-code', embedder: null });
+      const { token } = httpHandle.auth.createPersonal('app');
+      const options = { url: httpHandle.url, token, direction: 'push' as const, includeSources: true };
+      const oldPushes: SyncBundle[] = [];
+      const oldFetch: typeof fetch = async (_input, init) => {
+        if (init?.method === 'OPTIONS') return new Response(null, { status: 204 });
+        const bundle = JSON.parse(String(init?.body)) as SyncBundle;
+        oldPushes.push(bundle);
+        const apply = applySyncBundle(receiver, bundle);
+        return Response.json({ serverTime: '2099-01-01T00:00:00.000Z', apply });
+      };
+      expect((await syncWithRemote(sender, { ...options, fetchImpl: oldFetch })).pushed?.sourcesAdded).toBe(1);
+      expect(oldPushes).toHaveLength(1);
+      expect(oldPushes[0]?.appTurnSources).toBeUndefined();
+      expect(oldPushes[0]?.sources?.map((s) => s.id)).toEqual(['ordinary-source']);
+      expect(receiver.sources.get('app', own.sourceId)).toBeNull();
+
+      expect((await syncWithRemote(sender, { ...options, dryRun: true })).pushed?.sourcesAdded).toBe(1);
+      expect(receiver.sources.get('app', own.sourceId)).toBeNull();
+      expect((await syncWithRemote(sender, options)).pushed?.sourcesAdded).toBe(1);
+      expect(receiver.sources.get('app', own.sourceId)).toMatchObject({ extractionOwner: 'app-turn' });
+      expect(receiver.sources.listAppTurns()).toEqual([]);
+      expect((await syncWithRemote(sender, options)).pushed?.sourcesAdded).toBe(0);
+    } finally {
+      receiver.close();
+      sender.close();
+    }
+  });
+
   it('requires a trusted full-access token, excludes vault/localOnly, preserves history, and avoids ping-pong', async () => {
     const vA = Vault.open(rootA);
     const vB = Vault.open(rootB);

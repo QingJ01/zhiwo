@@ -8,7 +8,7 @@ import { type LlmCall, PROCESSABLE } from './types.js';
 import { contentHash } from './history.js';
 import type { Embedder } from './lib/embedClient.js';
 import { completeJSON, isLlmConfigured, isLlmLocal, LlmNotConfiguredError } from './lib/llmClient.js';
-import { renderForExtraction, windowsOf, type Source, type Window } from './sources.js';
+import { evidenceRef, renderForExtraction, windowsOf, type Source, type Window } from './sources.js';
 import type { Vault } from './vault.js';
 import { statePath } from './layout.js';
 
@@ -139,8 +139,10 @@ export class OpsStore {
 
 export const sourceKey = (s: Pick<Source, 'client' | 'id'>): string => `${s.client}:${s.id}`;
 
-/** Evidence ref for records extracted from a source: one per CONVERSATION, not per file. */
-export const evidenceRef = (s: Pick<Source, 'client' | 'id' | 'conversation'>): string => `source:${s.client}:${s.conversation ?? s.id}`;
+/** Only sources without a separate extraction owner use the window cursor. */
+export function usesExtractionWindows(source: Pick<Source, 'extractionOwner'>): boolean {
+  return source.extractionOwner === undefined;
+}
 
 const turnHash = (s: Source, i: number): string | null => (i > 0 && s.turns[i - 1] ? contentHash(s.turns[i - 1]!.text) : null);
 
@@ -166,7 +168,7 @@ function planSource(source: Source, row: Cursor | null, opts: { rerunOutdated?: 
 
 /** What is left to extract from one source: closed windows and their rough input tokens. */
 export function remainingWork(source: Source, ops: OpsStore, now?: number): { windows: number; tokens: number; failed: boolean } {
-  if (!PROCESSABLE.has(source.visibility)) return { windows: 0, tokens: 0, failed: false };
+  if (!usesExtractionWindows(source) || !PROCESSABLE.has(source.visibility)) return { windows: 0, tokens: 0, failed: false };
   const plan = planSource(source, ops.get(sourceKey(source)), { now });
   if (plan.state === 'failed') return { windows: 0, tokens: 0, failed: true };
   let tokens = 0;
@@ -180,6 +182,7 @@ export function remainingWork(source: Source, ops: OpsStore, now?: number): { wi
 }
 
 export interface PipelineStatus {
+  /** Sources owned by the window pipeline. */
   sources: number;
   /** Sources marked not to extract (backfill without --extract). */
   parked: number;
@@ -221,13 +224,14 @@ export function pipelineStatus(vault: Vault, opts: { includeParked?: boolean; no
   try {
     const rows = ops.all();
     for (const env of vault.sources.list()) {
+      if (!usesExtractionWindows(env)) continue;
       st.sources += 1;
       if (!PROCESSABLE.has(env.visibility) || (!env.extract && !opts.includeParked)) { st.parked += 1; continue; }
       const row = rows.get(sourceKey(env));
       if (row && row.attempts >= MAX_ATTEMPTS) { st.failed += 1; continue; }
       if (isCaughtUpFast(env, row)) { st.caughtUp += 1; continue; }
       const s = vault.sources.get(env.client, env.id);
-      if (!s) continue;
+      if (!s || !usesExtractionWindows(s)) continue;
       const plan = planSource(s, row ?? null, { now: opts.now });
       if (plan.state === 'failed') { st.failed += 1; continue; }
       if (plan.state === 'outdated') st.outdated += 1;
@@ -254,13 +258,13 @@ export function hasPendingWork(vault: Vault, now = Date.now()): boolean {
   try {
     const rows = ops.all();
     for (const env of envs) {
-      if (!PROCESSABLE.has(env.visibility) || !env.extract) continue;
+      if (!usesExtractionWindows(env) || !PROCESSABLE.has(env.visibility) || !env.extract) continue;
       if (env.localOnly && !localLlm) continue;
       const row = rows.get(sourceKey(env));
       if (row && row.attempts >= MAX_ATTEMPTS) continue;
       if (isCaughtUpFast(env, row)) continue;
       const s = vault.sources.get(env.client, env.id);
-      if (!s) continue;
+      if (!s || !usesExtractionWindows(s)) continue;
       const plan = planSource(s, row ?? null, { now });
       if (plan.state === 'ready' && plan.windows.some((w) => w.closed)) return true;
     }
@@ -319,6 +323,7 @@ export async function processSources(vault: Vault, opts: ProcessOptions = {}): P
   const prev = { actor: vault.actor, via: vault.via };
   try {
     const envelopes = vault.sources.list().reverse() // oldest first: records keep their time order
+      .filter(usesExtractionWindows)
       .filter((e) => (opts.onlyKeys ? opts.onlyKeys.has(sourceKey(e))
         : (e.extract || opts.includeParked) && (!opts.only || sourceKey(e) === opts.only || e.id === opts.only)));
     const rows = ops.all();
@@ -328,7 +333,7 @@ export async function processSources(vault: Vault, opts: ProcessOptions = {}): P
       if (row && row.attempts >= MAX_ATTEMPTS) continue;
       if (isCaughtUpFast(env, row ?? undefined)) continue;
       const source = vault.sources.get(env.client, env.id);
-      if (!source || !PROCESSABLE.has(source.visibility)) continue;
+      if (!source || !usesExtractionWindows(source) || !PROCESSABLE.has(source.visibility)) continue;
       const plan = planSource(source, row, opts);
       if (plan.state !== 'ready') continue;
       if (source.localOnly && !localAllowed) {

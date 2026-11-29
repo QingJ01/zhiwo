@@ -7,6 +7,8 @@ import { Vault, VectorCache, embedConfigFromEnv, ensureEmbedded, loadEnvFile, re
 import { servedFilter } from './compile.js';
 import { createEmbedder, normalize } from './lib/embedClient.js';
 import { embedText, hybridRecall, vectorCut } from './semantic.js';
+import { recall } from './recall.js';
+import { timeline } from './time.js';
 
 /**
  * A deterministic stand-in for a real embedding model: each "concept" is one
@@ -103,6 +105,23 @@ describe('hybrid recall', () => {
 });
 
 describe('vector cache', () => {
+  it('uses existing semantic matches without embedding unrelated records during a desktop lookup', async () => {
+    const saved = vault.remember({ body: '沟通时请直接说结论', facet: 'preference', space: 'personal', source: 'user' }).item;
+    vault.remember({ body: 'Unrelated note that must stay out of the embedding request', facet: 'note', space: 'personal', source: 'user' });
+    const sent: string[] = [];
+    const opts = { embedder: fakeEmbedder(sent), cachedVectorsOnly: true, receipt: false };
+    await recall(vault, all, 'reply', opts);
+    expect(sent).toEqual([]);
+    const cache = VectorCache.for(vault);
+    try { await ensureEmbedded(cache, fakeEmbedder(), [saved]); } finally { cache.close(); }
+    const found = await recall(vault, all, 'reply', opts);
+    expect(found.items.map((item) => item.id)).toContain(saved.id);
+    expect(found.pending).toBe(1);
+    const when = await timeline(vault, all, 'reply', { ...opts, currentOnly: true });
+    expect(when.items.map((item) => item.id)).toContain(saved.id);
+    expect(sent).toEqual(['reply', 'reply']);
+  });
+
   it('never sends vault-visibility records to the API', async () => {
     const secret = vault.remember({ body: '私密聊天原文 回答 结论', facet: 'note', space: 'personal', source: 'user', visibility: 'vault' });
     const open = vault.remember({ body: '回答先给结论', facet: 'preference', space: 'personal', source: 'user' });

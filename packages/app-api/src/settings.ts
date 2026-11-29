@@ -1,9 +1,9 @@
 import { join } from 'node:path';
 import {
-  LLM_CONFIG, Vault, checkHealth, completeJSON, embedConfigFromEnv, embedderFromEnv,
-  isLlmConfigured, isLlmLocal, loadEnvFile, statePath, syncWithRemote,
+  Vault, checkHealth, completeJSON, embedConfigFromEnv, embedderFromEnv,
+  isLlmConfigured, isLlmLocal, llmConfigForEnv, modelEnvironmentForVault, syncWithRemote,
 } from '@zhiwo/core';
-import { parseEnvEntries, resolveVaultRoot, updateEnvFile, withVault } from './context.js';
+import { resolveVaultRoot, updateEnvFile, withVault } from './context.js';
 import type { AppRuntimeHooks } from './types.js';
 
 function maskKey(val: string | undefined): string {
@@ -14,12 +14,12 @@ function maskKey(val: string | undefined): string {
 
 export async function getSettings(hooks: AppRuntimeHooks) {
   const root = resolveVaultRoot(hooks);
-  loadEnvFile(statePath(root, '.env'));
-  const fileEnv = parseEnvEntries(statePath(root, '.env'));
-  const llmProvider = LLM_CONFIG.provider;
-  const rawLlmKey = fileEnv.get('ZHIWO_LLM_API_KEY') || (llmProvider ? LLM_CONFIG.apiKey(llmProvider) : '');
-  const embedCfg = embedConfigFromEnv();
-  const rawEmbedKey = fileEnv.get('ZHIWO_EMBED_API_KEY') || embedCfg?.apiKey || '';
+  const env = modelEnvironmentForVault(root);
+  const llm = llmConfigForEnv(env);
+  const llmProvider = llm.provider;
+  const rawLlmKey = llmProvider ? llm.apiKey(llmProvider) : env.ZHIWO_LLM_API_KEY;
+  const embedCfg = embedConfigFromEnv(env);
+  const rawEmbedKey = embedCfg?.apiKey || env.ZHIWO_EMBED_API_KEY;
   const prefs = hooks.appPrefs?.() ?? {};
 
   const health = await withVault(hooks, (vault) => ({
@@ -32,20 +32,20 @@ export async function getSettings(hooks: AppRuntimeHooks) {
     prefs,
     health,
     llm: {
-      configured: isLlmConfigured(),
-      local: isLlmLocal(),
-      provider: llmProvider || fileEnv.get('ZHIWO_LLM_PROVIDER') || '',
-      model: LLM_CONFIG.model || fileEnv.get('ZHIWO_LLM_MODEL') || '',
-      baseUrl: LLM_CONFIG.baseUrl || fileEnv.get('ZHIWO_LLM_BASE_URL') || '',
-      noJsonMode: LLM_CONFIG.noJsonMode,
-      maxTokens: LLM_CONFIG.minMaxTokens || '',
+      configured: isLlmConfigured(env),
+      local: isLlmLocal(env),
+      provider: llmProvider || env.ZHIWO_LLM_PROVIDER || '',
+      model: llm.model,
+      baseUrl: llm.baseUrl,
+      noJsonMode: llm.noJsonMode,
+      maxTokens: llm.minMaxTokens || '',
       hasKey: Boolean(rawLlmKey),
       keyHint: maskKey(rawLlmKey),
     },
     embed: {
       configured: Boolean(embedCfg),
-      model: embedCfg?.model || fileEnv.get('ZHIWO_EMBED_MODEL') || 'text-embedding-3-small',
-      baseUrl: embedCfg?.baseUrl || fileEnv.get('ZHIWO_EMBED_BASE_URL') || '',
+      model: embedCfg?.model || env.ZHIWO_EMBED_MODEL || 'text-embedding-3-small',
+      baseUrl: embedCfg?.baseUrl || env.ZHIWO_EMBED_BASE_URL || '',
       dimensions: embedCfg?.dimensions ?? '',
       hasKey: Boolean(rawEmbedKey),
       keyHint: maskKey(rawEmbedKey),
@@ -103,22 +103,25 @@ export async function saveModelSettings(hooks: AppRuntimeHooks, input: ModelSett
 
 export async function testModelConnection(hooks: AppRuntimeHooks, opts: { kind: 'llm' | 'embed' }) {
   const started = Date.now();
+  const env = modelEnvironmentForVault(resolveVaultRoot(hooks));
   if (opts.kind === 'llm') {
+    const llm = llmConfigForEnv(env);
     const out = await completeJSON('请只回复严格 JSON 对象：{"ok":true}', {
       maxTokens: 128,
       timeoutMs: 15_000,
       fetchImpl: hooks.fetchImpl,
+      env,
     });
     return {
       ok: true,
       kind: 'llm' as const,
-      provider: LLM_CONFIG.provider,
-      model: LLM_CONFIG.model || 'default',
+      provider: llm.provider,
+      model: llm.model || 'default',
       latencyMs: Date.now() - started,
       sample: out,
     };
   }
-  const embedder = embedderFromEnv();
+  const embedder = embedderFromEnv(env, hooks.fetchImpl);
   if (!embedder) throw new Error('尚未配置嵌入模型');
   const vecs = await embedder.embed(['知我连接测试']);
   return {

@@ -3,7 +3,7 @@ import { createServer as createHttpServer, type IncomingMessage, type Server, ty
 import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
-  DATA_NOTICE, Vault, applySyncBundle, collectSyncBundle, isValidSpace, compileContext, compileMe,
+  APP_TURN_SYNC_CURSOR, APP_TURN_SYNC_HEADER, DATA_NOTICE, Vault, applySyncBundle, collectSyncBundle, isValidSpace, compileContext, compileMe,
   permissionsOf, policyCoversSpace, projectFromSlug, slugify, type Embedder, type SyncBundle, type Turn,
 } from '@zhiwo/core';
 import { AuthStore, type TokenInfo } from './auth.js';
@@ -11,6 +11,8 @@ import { HttpError, cleanUrl, corsHeaders, json, readBody, requestPath } from '.
 import { cleanConversationId } from './conversation.js';
 import { createServer } from './mcp.js';
 import { createOAuth, type PendingAuthRequest } from './oauth.js';
+
+const APP_TURN_SYNC_CAPABILITY = { [APP_TURN_SYNC_HEADER]: '1' };
 
 /**
  * `zhiwo serve`: the same MCP server over Streamable HTTP, for clients that
@@ -238,7 +240,8 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
       requireSyncPolicy(vault, token);
       const since = url.searchParams.get('since') ?? undefined;
       const includeSources = url.searchParams.get('include_sources') === '1';
-      json(res, 200, collectSyncBundle(vault, { since, includeSources }));
+      const appTurnSince = url.searchParams.get(APP_TURN_SYNC_CURSOR) ?? undefined;
+      json(res, 200, collectSyncBundle(vault, { since, includeSources, appTurnSince }), APP_TURN_SYNC_CAPABILITY);
     } finally { vault.close(); }
   }
 
@@ -253,7 +256,7 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
       vault.actor = `agent:${token.label}`;
       requireSyncPolicy(vault, token);
       const apply = applySyncBundle(vault, bundle);
-      json(res, 200, { ok: true, serverTime: new Date().toISOString(), apply });
+      json(res, 200, { ok: true, serverTime: new Date().toISOString(), apply }, APP_TURN_SYNC_CAPABILITY);
     } finally { vault.close(); }
   }
 
@@ -264,7 +267,12 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
     const at = requestPath(url, base);
     const { path } = at;
 
-    if (req.method === 'OPTIONS') { res.writeHead(204, corsHeaders()); res.end(); return; }
+    if (req.method === 'OPTIONS') {
+      const capabilities = path === '/v1/sync/push' ? APP_TURN_SYNC_CAPABILITY : {};
+      res.writeHead(204, { ...corsHeaders(), ...capabilities });
+      res.end();
+      return;
+    }
 
     if (path === '/' || path === '/health') { json(res, 200, { name: 'zhiwo', mcp: `${base}/mcp` }); return; }
 

@@ -6,15 +6,8 @@ directories:
 files:
   - dist/**/*
   - package.json
-asarUnpack:
-  - ../cli/dist/**
-  - ../cli/package.json
-  - ../dsh-plugin/dist/**
-  - ../dsh-plugin/package.json
-  - ../core/dist/**
-  - ../server/dist/**
-  - ../app-api/dist/**
-  - "**/node_modules/sqlite-vec*/**"
+# electron-builder's smart unpack keeps native libraries on disk. An explicit unpack matcher
+# cannot match linked workspace source paths outside the desktop package.
 mac:
   category: public.app-category.productivity
   target:

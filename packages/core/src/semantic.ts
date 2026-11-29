@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { sep } from 'node:path';
 import { openDatabase, type DatabaseSync } from './sqlite.js';
 import type { Hit, SearchFilter } from './index-db.js';
 import type { Embedder } from './lib/embedClient.js';
@@ -35,8 +37,11 @@ const VEC_MAX_K = 4096;
 function loadVec(db: DatabaseSync): boolean {
   if (process.env.ZHIWO_VEC === 'off') return false;
   try {
-    const vec = require('sqlite-vec') as { load(db: unknown): void };
-    vec.load(db);
+    const vec = require('sqlite-vec') as { getLoadablePath(): string };
+    const path = vec.getLoadablePath();
+    // SQLite's native loader needs the physical library path when Electron distributes it as unpacked.
+    const unpacked = path.replace(`${sep}app.asar${sep}`, `${sep}app.asar.unpacked${sep}`);
+    db.loadExtension(process.versions.electron && unpacked !== path && existsSync(unpacked) ? unpacked : path);
     return true;
   } catch { return false; }
 }
@@ -297,7 +302,7 @@ export async function hybridRecall(
    * Pass the same object to several calls for one query: the query is embedded once and kept here.
    * Optional `accepts` pre-filters hits and embedding candidates so inaccessible items are never embedded.
    */
-  memo?: { queryVector?: Float32Array; accepts?: (hit: Hit) => boolean },
+  memo?: { queryVector?: Float32Array; accepts?: (hit: Hit) => boolean; cachedVectorsOnly?: boolean },
 ): Promise<RecallResult> {
   const accepts = memo?.accepts ?? (() => true);
   const limit = filter.limit ?? 10;
@@ -314,7 +319,10 @@ export async function hybridRecall(
     const rawOnRead = process.env.ZHIWO_EMBED_ON_READ?.trim();
     const parsedOnRead = rawOnRead ? Number.parseInt(rawOnRead, 10) : 10;
     const maxOnRead = Number.isFinite(parsedOnRead) && parsedOnRead >= 0 ? parsedOnRead : 10;
-    pending = (await ensureEmbedded(cache, embedder, candidates.map((h) => h.item), maxOnRead)).pending;
+    pending = (await ensureEmbedded(cache, embedder, candidates.map((h) => h.item), memo?.cachedVectorsOnly ? 0 : maxOnRead)).pending;
+    if (memo?.cachedVectorsOnly && pending === candidates.length) {
+      return { hits: keyword.slice(0, limit), lanes: { keyword: true, vector: false }, pending };
+    }
     const [q] = memo?.queryVector ? [memo.queryVector] : await embedder.embed([query]);
     if (memo && q) memo.queryVector = q;
     const scoreCandidates = (vec: Float32Array) => {

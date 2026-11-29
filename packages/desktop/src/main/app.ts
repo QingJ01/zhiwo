@@ -12,6 +12,8 @@ import {
   createAppApi, dispatchAppAction, type AppAction, type AppApi, type AppRuntimeHooks,
   type ProxyState, type TunnelState,
 } from '@zhiwo/app-api';
+import type { ChatCardAction, ChatCommand, ScopedChatRequest } from '../shared/chat.js';
+import { DesktopChatWorkers } from './chat-workers.js';
 import { ensureElectronNodeShim, installLocalCliCommand, resolveBundledDshPlugin } from './cli-shim.js';
 import { JobScheduler } from './jobs.js';
 import { PrefsStore } from './prefs.js';
@@ -34,9 +36,16 @@ const MIME: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
 };
 
+const CHAT_WORKER_ACTIONS = new Set<AppAction>([
+  'submitAppTurn', 'getAppTurn', 'getAppChatHistory', 'listAppChatHistory', 'cancelAppTurn', 'retryAppTurn',
+  'retryAppTurnExtraction', 'discardIncognitoChat', 'recoverAppChat', 'disposeAppChat',
+]);
+
 export async function startDesktopApp(): Promise<void> {
+  // Vault.open loads vault-specific configuration into this process. Workers inherit the launch environment.
+  const workerEnv = { ...process.env };
   const electron = await import('electron');
-  const { app, BrowserWindow, Tray, Menu, Notification, dialog, ipcMain, nativeImage, protocol, shell } = electron;
+  const { app, BrowserWindow, Tray, Menu, Notification, dialog, ipcMain, nativeImage, protocol, shell, utilityProcess } = electron;
   const headless = process.env.ZHIWO_DESKTOP_HEADLESS === '1';
 
   if (!headless && !app.requestSingleInstanceLock()) {
@@ -61,6 +70,15 @@ export async function startDesktopApp(): Promise<void> {
   const prefsStore = new PrefsStore(PrefsStore.pathIn(userDataDir));
   const watcher = new VaultWatcher();
   const exportWatcher = new ExportDirWatcher();
+  const chatWorkers = new DesktopChatWorkers(utilityProcess, workerEnv, (event, owner) => {
+    const recipients = owner ? [owner] : BrowserWindow.getAllWindows().map((win) => win.webContents);
+    for (const recipient of recipients) {
+      if (recipient.isDestroyed()) continue;
+      try { recipient.send('zhiwo:chat-turn-event', event); } catch { /* window closing */ }
+    }
+  });
+  let vaultServices = Promise.resolve();
+  let legacyChat: { vaultRoot: string; api: AppApi } | undefined;
 
   const homeDir = () => homedir();
 
@@ -100,8 +118,14 @@ export async function startDesktopApp(): Promise<void> {
   const hooks: AppRuntimeHooks = {
     vaultRoot: () => prefsStore.get().vaultRoot,
     setVaultRoot: async (root) => {
+      if (legacyChat && legacyChat.vaultRoot !== root) {
+        void legacyChat.api.disposeAppChat().catch(() => {});
+        legacyChat = undefined;
+      }
       prefsStore.save({ vaultRoot: root });
-      await restartVaultServices(root);
+      const restarted = restartVaultServices(root);
+      emitEvent('pulse');
+      await restarted;
       emitEvent('pulse');
     },
     homeDir,
@@ -196,7 +220,21 @@ export async function startDesktopApp(): Promise<void> {
 
   const api: AppApi = createAppApi(hooks);
 
-  async function restartVaultServices(vaultRoot: string): Promise<void> {
+  const legacyChatApi = () => {
+    const vaultRoot = prefsStore.get().vaultRoot;
+    return legacyChat ??= { vaultRoot, api: createAppApi({ ...hooks, vaultRoot: () => vaultRoot }) };
+  };
+
+  function restartVaultServices(vaultRoot: string): Promise<void> {
+    const attached = chatWorkers.select(Vault.exists(vaultRoot) ? vaultRoot : undefined);
+    vaultServices = vaultServices.catch(() => {}).then(async () => {
+      await attached;
+      if (!quitting && prefsStore.get().vaultRoot === vaultRoot) await restartLocalServices(vaultRoot);
+    });
+    return vaultServices;
+  }
+
+  async function restartLocalServices(vaultRoot: string): Promise<void> {
     watcher.stop();
     exportWatcher.stop();
     if (httpHandle) {
@@ -236,6 +274,7 @@ export async function startDesktopApp(): Promise<void> {
     watcher.start(vaultRoot, () => {
       emitEvent('pulse');
       void refreshTrayLabel();
+      chatWorkers.wakeArchive(vaultRoot);
       if (pendingCaptures(vaultRoot).length > 0 && !jobs.getState().busy) {
         void jobs.enqueue(vaultRoot, homeDir(), 'process');
       }
@@ -294,6 +333,10 @@ export async function startDesktopApp(): Promise<void> {
     win.webContents.on('will-navigate', (ev, targetUrl) => {
       if (!targetUrl.startsWith('zhiwo-app://')) ev.preventDefault();
     });
+    win.webContents.on('did-start-loading', () => chatWorkers.forgetWindow(win.webContents));
+    win.webContents.on('render-process-gone', () => chatWorkers.forgetWindow(win.webContents));
+    const contents = win.webContents;
+    contents.once('destroyed', () => chatWorkers.forgetWindow(contents));
 
     win.on('close', (ev) => {
       if (!quitting && !headless && prefsStore.get().closeToTray) {
@@ -325,11 +368,31 @@ export async function startDesktopApp(): Promise<void> {
   });
 
   ipcMain.handle('zhiwo:invoke', async (_ev, action: AppAction, payload?: unknown) => {
-    return dispatchAppAction(api, action, payload);
+    if (CHAT_WORKER_ACTIONS.has(action)) throw new Error('请使用独立的对话通信桥接');
+    const vaultRoot = prefsStore.get().vaultRoot;
+    const result = await dispatchAppAction(action === 'streamAppChat' ? legacyChatApi().api : api, action, payload);
+    if (action === 'saveModelSettings' || action === 'updateSourceFlags' || action === 'removeSource'
+      || action === 'toggleGlobalCapture' || action === 'updateAgentPolicy') chatWorkers.wakeArchive(vaultRoot);
+    return result;
+  });
+
+  ipcMain.handle('zhiwo:chat-turn', (ev, action: ChatCommand, request: ScopedChatRequest<ChatCommand>) => {
+    return chatWorkers.request(ev.sender, action, request);
+  });
+
+  ipcMain.handle('zhiwo:chat-card', async (_ev, { vaultRoot, itemId, action }: ChatCardAction) => {
+    chatWorkers.requireVault(vaultRoot);
+    const selectedApi = createAppApi({ vaultRoot: () => vaultRoot });
+    if (action === 'vault') return selectedApi.updateMemory({ id: itemId, visibility: 'vault' });
+    if (action === 'pin') return selectedApi.pinMemory({ id: itemId });
+    if (action === 'forget') return selectedApi.forgetMemory({ id: itemId });
+    return selectedApi.actGovernance({ action, id: itemId });
   });
 
   ipcMain.handle('zhiwo:chat-stream', async (ev, streamId: string, opts: Parameters<AppApi['streamAppChat']>[0]) => {
-    return api.streamAppChat(opts, (delta) => {
+    const chat = legacyChatApi();
+    return chat.api.streamAppChat(opts, (delta) => {
+      if (legacyChat !== chat) return;
       try { ev.sender.send('zhiwo:chat-delta', { streamId, delta }); } catch { /* ignore */ }
     });
   });
@@ -395,6 +458,10 @@ export async function startDesktopApp(): Promise<void> {
     quitting = true;
     watcher.stop();
     exportWatcher.stop();
+    void legacyChat?.api.disposeAppChat().catch(() => {});
+    legacyChat = undefined;
+    await chatWorkers.select().catch(() => {});
+    await vaultServices.catch(() => {});
     await tunnel.stop().catch(() => {});
     if (proxyHandle) await proxyHandle.close().catch(() => {});
     if (httpHandle) await httpHandle.close().catch(() => {});

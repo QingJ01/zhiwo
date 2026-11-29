@@ -1,0 +1,21 @@
+{
+  "name": "@zhiwo/pi-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Pinned Pi Durable runtime for Zhiwo's desktop ask worker",
+  "type": "module",
+  "main": "./runtime/index.mjs",
+  "types": "./runtime/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./runtime/index.d.mts",
+      "import": "./runtime/index.mjs"
+    },
+    "./host": {
+      "types": "./host.d.mts",
+      "import": "./host.mjs"
+    }
+  },
+  "files": ["runtime", "host.mjs", "host.d.mts", "README.md"]
+}

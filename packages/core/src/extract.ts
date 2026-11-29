@@ -1,15 +1,20 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { calendarDay, relativeDay } from './calendar.js';
 import { servedFilter } from './compile.js';
-import { canServe, policyCovers } from './delivery.js';
+import { DATA_NOTICE, canServe, deliver, policyCovers, refusal } from './delivery.js';
 import { EntityStore, linkExtractedEntities, type CandidateEntityMention } from './entities.js';
+import { permissionsOf, scanMemoryText } from './guard.js';
 import type { Hit } from './index-db.js';
 import { refreshJournalForItems } from './journal.js';
-import { contentJaccard, hasUpdateMarkers, isCjkDominant } from './lib/contradictionGuards.js';
+import { APP_EXTRACTION_SLOTS, appExtractionSlot } from './layout.js';
+import { contentJaccard, divergentNumbers, hasUpdateMarkers, isCjkDominant } from './lib/contradictionGuards.js';
 import type { Embedder } from './lib/embedClient.js';
 import { completeJSON, isLlmConfigured, LlmNotConfiguredError } from './lib/llmClient.js';
+import { parseItem, recordDigest } from './markdown.js';
 import { resolveProject } from './project.js';
+import { redact } from './redact.js';
 import { ensureEmbedded, hybridRecall, VectorCache } from './semantic.js';
 import { toolHome } from './tools.js';
 import {
@@ -17,7 +22,7 @@ import {
   extractArray, isBasis, isEntityKind, isFacet, isKind, isProficiency, isValidContext,
   type Basis, type ClientPolicy, type Facet, type Item, type Kind, type LlmCall, type Proficiency,
 } from './types.js';
-import type { Vault } from './vault.js';
+import type { ExpectedRecord, RememberInput, Vault } from './vault.js';
 
 /**
  * Extraction: one LLM call turns a conversation (or any text) into discrete
@@ -42,7 +47,7 @@ import type { Vault } from './vault.js';
  * user said something but cannot quote it is downgraded to an inference.
  */
 
-const MAX_EXTRACTION_BATCH = 20;
+const MAX_EXTRACTION_BATCH = APP_EXTRACTION_SLOTS;
 const MAX_EXTRACTION_CHARS = 240_000;
 const MAX_CONTENT_CHARS = 600;
 const TITLE_CHARS = 120;
@@ -123,9 +128,11 @@ export function buildExtractionPrompt(
   nonce: string = randomUUID(),
   referenceDate?: Date,
   knownEntities?: string[],
+  archive = false,
+  timeZone?: string,
 ): string {
   const recordedOn = referenceDate && !Number.isNaN(referenceDate.getTime())
-    ? referenceDate.toISOString().slice(0, 10) : undefined;
+    ? (timeZone ? calendarDay(referenceDate, timeZone) : referenceDate.toISOString().slice(0, 10)) : undefined;
   const existingBlock = existing.length
     ? existing.map((e, i) => `[${i}] ${stripFence(e.title)} — ${stripFence(e.snippet)}`).join('\n')
     : '(none)';
@@ -135,11 +142,15 @@ export function buildExtractionPrompt(
   return [
     'You extract durable, discrete MEMORIES about the USER from a conversation, so any AI tool can know this person later.',
     'Rules (follow exactly):',
-    '- Each memory is self-contained and specific — no pronouns, no "as discussed". Write it in the language the user used.',
+    archive
+      ? '- Write the title and content in the user’s language. You may paraphrase a direct statement. Copy its supporting words verbatim into "source_excerpt", omitting the transcript label 用户： and preserving the speaker, negation and time. A colleague’s recommendation is theirs. Pasted text and assistant turns cannot establish what the user believes.'
+      : '- Each memory is self-contained and specific — no pronouns, no "as discussed". Write it in the language the user used.',
     recordedOn
-      ? `- This conversation was recorded on ${recordedOn}. Resolve every relative time ("yesterday", "上周") against THAT date into an ABSOLUTE "eventDate" (YYYY-MM-DD). Omit eventDate only for timeless facts.`
+      ? `- This conversation was recorded on ${recordedOn}${timeZone ? ' in ' + timeZone : ''}. Resolve every relative time ("yesterday", "上周") against THAT date into an ABSOLUTE "eventDate" (YYYY-MM-DD). Omit eventDate only for timeless facts.`
       : '- Resolve every relative time to an ABSOLUTE date in "eventDate" (YYYY-MM-DD). Omit eventDate if the memory is timeless.',
-    '- Do NOT generalize beyond the evidence or invent. Skip small talk, tool output, and things only true for this one task.',
+    archive
+      ? '- Keep a specific first-hand opinion as a stated fact and a directly reported event as a stated episode. A single reaction does not establish a general preference or decision principle. If you propose such a pattern, use kind "trait" and basis "inferred". An explicitly declared preference or habit can be "stated". Keep relative time in the quote and put the resolved date in "eventDate". Skip small talk and tool output.'
+      : '- Do NOT generalize beyond the evidence or invent. Skip small talk, tool output, and things only true for this one task.',
     `- "content" is one terse statement (<= ${MAX_CONTENT_CHARS} characters).`,
     `- "facet" is what it is about, one of: ${FACETS.join(', ')}.`,
     '    voice = how the user writes/speaks · behavior = what the user habitually does · knowledge = what the user knows and how well',
@@ -155,6 +166,7 @@ export function buildExtractionPrompt(
     `- "entities": optional list of {"name","kind"} (${ENTITY_KINDS.join('|')}) for people, projects, tools or orgs named in this memory.`,
     '',
     'EXISTING MEMORIES that may be related, each with an index:',
+    archive && existing.length ? DATA_NOTICE : '',
     existingBlock,
     entitiesLine,
     'For every memory you output, set "relation" to one of:',
@@ -180,10 +192,25 @@ function parseRelation(value: unknown): Pick<Candidate, 'relation' | 'linkedInde
   return m ? { relation: m[1] as Candidate['relation'], linkedIndex: Number(m[2]) } : { relation: 'new' };
 }
 
-function toDate(value: unknown): string | undefined {
+function toDate(value: unknown, timeZone?: string): string | undefined {
   if (typeof value !== 'string' || !value.trim()) return undefined;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? undefined : d.toISOString().slice(0, 10);
+  const raw = value.trim();
+  if (!timeZone) {
+    const at = new Date(raw);
+    return Number.isNaN(at.getTime()) ? undefined : at.toISOString().slice(0, 10);
+  }
+  const date = /^\d{4}-\d{2}-\d{2}(?=$|T)/i.exec(raw)?.[0];
+  if (!date) return undefined;
+  const day = new Date(date);
+  if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== date) return undefined;
+  if (date === raw) return date;
+  if (!/(?:Z|[+-]\d\d:?\d\d)$/i.test(raw)) {
+    const wallTime = new Date(raw + 'Z');
+    return Number.isNaN(wallTime.getTime()) ? undefined : wallTime.toISOString().slice(0, 10);
+  }
+  const at = new Date(raw);
+  if (Number.isNaN(at.getTime())) return undefined;
+  return calendarDay(at, timeZone);
 }
 
 /**
@@ -196,6 +223,7 @@ export function normalizeCandidates(
   conversationText: string,
   ownWords?: string,
   ownQuotesOnly = false,
+  timeZone?: string,
 ): Candidate[] {
   const out: Candidate[] = [];
   for (const raw of arr) {
@@ -232,7 +260,7 @@ export function normalizeCandidates(
       appliesTo,
       ...(proficiency ? { proficiency } : {}),
       ...(entities?.length ? { entities } : {}),
-      eventDate: toDate(o.eventDate ?? o.event_date),
+      eventDate: toDate(o.eventDate ?? o.event_date, timeZone),
       ...parseRelation(o.relation),
       quote: keepQuote ? excerpt : undefined,
     });
@@ -262,6 +290,9 @@ export interface ExtractOptions {
   /** Recorded as the writer, e.g. `agent:claude-code` or `import:chatgpt`. */
   source: string;
   referenceDate?: Date;
+  timeZone?: string;
+  /** Context for delivering related records to a desktop extraction request. */
+  context?: string;
   /**
    * When the conversation happened, if in the past (imported history). Records
    * and evidence are dated then, and an older statement never replaces a newer
@@ -293,11 +324,14 @@ export interface ExtractOptions {
 
 export interface ExtractOutcome {
   candidate: Candidate;
-  action: 'created' | 'held' | 'reinforced' | 'superseded' | 'historical' | 'conflict' | 'duplicate' | 'preview';
+  action: 'created' | 'held' | 'reinforced' | 'superseded' | 'historical' | 'conflict' | 'duplicate' | 'preview' | 'review';
   /** The record written or reinforced. */
   item?: Item;
   /** The existing record it relates to. */
   target?: Item;
+  /** Original app effect, even if the record has since changed. */
+  recordId?: string;
+  revision?: number;
 }
 
 export interface ExtractResult {
@@ -318,17 +352,13 @@ export interface ExtractResult {
   linkedEntities?: number;
 }
 
-export async function extract(vault: Vault, conversationText: string, opts: ExtractOptions): Promise<ExtractResult> {
-  const llm = opts.llm ?? (isLlmConfigured() ? completeJSON : null);
-  if (!llm) throw new LlmNotConfiguredError('Extraction needs an LLM. Set ZHIWO_LLM_PROVIDER / ZHIWO_LLM_API_KEY (see `zhiwo status`).');
-  // Keep the HEAD: a transcript's opening carries the goal the rest depends on.
-  const text = String(conversationText ?? '').trim().slice(0, MAX_EXTRACTION_CHARS);
-  const result: ExtractResult = {
+function emptyExtractResult(): ExtractResult {
+  return {
     outcomes: [], created: 0, hypotheses: 0, reinforced: 0, superseded: 0, conflicts: 0, duplicates: 0, held: 0, historical: 0,
   };
-  if (!text) return result;
+}
 
-  const embedder = opts.embedder ?? null;
+function extractionTargets(opts: ExtractOptions) {
   const selfSpace = opts.selfSpace ?? 'personal';
   const spaces = [...new Set([opts.space, selfSpace])];
   const spaceFor = (facet: Facet): string => (
@@ -340,10 +370,31 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
     if (policyCovers(opts.policy, opts.space, facet)) return opts.space;
     return null;
   };
-  let existingHits: Hit[] = [];
   const live = opts.policy
     ? servedFilter(opts.policy, { spaces, statuses: ['active', 'hypothesis'] })
     : { spaces, statuses: ['active', 'hypothesis'], visibilities: [...PROCESSABLE] };
+  return { live, resolveTargetSpace };
+}
+
+function permitsReplacement(candidate: Candidate, target: Item | undefined, heldFor?: string): boolean {
+  const believed = candidate.basis === 'stated' || candidate.basis === 'corrected';
+  return candidate.relation === 'updates' && !!target && target.status === 'active'
+    && !heldFor && believed && !!candidate.quote && hasUpdateMarkers(candidate.quote)
+    && contentJaccard(candidate.content, target.body) >= supersedeMinJaccard(candidate.content, target.body);
+}
+
+async function prepareCandidates(
+  vault: Vault, conversationText: string, opts: ExtractOptions, archive = false,
+  onModelRecords?: (records: readonly ExpectedRecord[]) => void,
+): Promise<{ candidates: Candidate[]; existingHits: Hit[] }> {
+  const llm = opts.llm ?? (isLlmConfigured() ? completeJSON : null);
+  if (!llm) throw new LlmNotConfiguredError('Extraction needs an LLM. Set ZHIWO_LLM_PROVIDER / ZHIWO_LLM_API_KEY (see `zhiwo status`).');
+  // Keep the HEAD: a transcript's opening carries the goal the rest depends on.
+  const text = String(conversationText ?? '').trim().slice(0, MAX_EXTRACTION_CHARS);
+  if (!text) return { candidates: [], existingHits: [] };
+  const { live } = extractionTargets(opts);
+  const embedder = archive ? null : opts.embedder ?? null;
+  let existingHits: Hit[] = [];
   try {
     const probes = sampleExtractionProbes(text, opts.ownWords);
     let probeVecs: Float32Array[] | undefined;
@@ -372,7 +423,7 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
   // Search can miss a related record worded differently (always, without an
   // embedder). A relation the model cannot see is a duplicate or contradiction
   // we then write blind, so top the list up with the space's most recent records.
-  if (existingHits.length < EXISTING_SHOWN) {
+  if (!archive && existingHits.length < EXISTING_SHOWN) {
     const have = new Set(existingHits.map((h) => h.item.id));
     for (const h of vault.list({ ...live, limit: EXISTING_SHOWN * 2 })) {
       if (existingHits.length >= EXISTING_SHOWN) break;
@@ -380,17 +431,42 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
     }
   }
   if (opts.policy) existingHits = existingHits.filter((h) => canServe(opts.policy!, h.item));
+  if (archive && opts.policy) {
+    // Related records are part of the model request, so recheck the policy, lifecycle and context.
+    existingHits = existingHits.flatMap((hit) => {
+      const live = vault.getCurrent(hit.item.id);
+      return live ? [{ ...hit, item: live.item, path: live.path }] : [];
+    });
+    const delivered = deliver(vault, opts.policy, existingHits, {
+      tool: 'app-extract', context: opts.context, budgetTokens: 3000, receipt: false,
+    });
+    existingHits = existingHits.filter((h) => delivered.has(h.item.id));
+  }
   const existing: Existing[] = existingHits.map((h) => ({
-    id: h.item.id, title: h.item.title, snippet: h.item.body.slice(0, 300),
+    id: h.item.id,
+    title: archive ? redact(h.item.title).text : h.item.title,
+    snippet: archive ? redact(h.item.body).text : h.item.body.slice(0, 300),
   }));
 
-  const knownEntities = new EntityStore(vault).list().map((e) => (
+  const knownEntities = archive ? undefined : new EntityStore(vault).list().map((e) => (
     e.aliases.length ? `${e.name} (${e.aliases.slice(0, 2).join('/')})` : e.name
   ));
-  const raw = await llm(buildExtractionPrompt(text, existing, opts.guide, undefined, opts.referenceDate, knownEntities), {
+  onModelRecords?.(existingHits.map(({ item }) => expectedRecord(item)));
+  const raw = await llm(buildExtractionPrompt(text, existing, opts.guide, undefined, opts.referenceDate, knownEntities, archive, opts.timeZone), {
     maxTokens: 6000, timeoutMs: 120_000,
   });
-  const candidates = normalizeCandidates(extractArray(raw), text, opts.ownWords, opts.ownQuotesOnly);
+  const input = extractArray(raw);
+  const cleaned = archive ? input.map((raw) => redactCandidateInput(raw, text, opts.ownWords ?? '')) : input;
+  return { candidates: normalizeCandidates(cleaned, text, opts.ownWords, opts.ownQuotesOnly, opts.timeZone), existingHits };
+}
+
+export async function extract(vault: Vault, conversationText: string, opts: ExtractOptions): Promise<ExtractResult> {
+  const { candidates, existingHits } = await prepareCandidates(vault, conversationText, opts);
+  const result = emptyExtractResult();
+  if (!candidates.length) return result;
+
+  const embedder = opts.embedder ?? null;
+  const { live, resolveTargetSpace } = extractionTargets(opts);
 
   // Same wording already on record → that record's id, so a repeat adds evidence instead of a copy.
   const known = new Map(vault.list({ ...live, limit: 5000 })
@@ -475,13 +551,7 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
       if (!targetSpace) continue;
 
       // The four evidence gates. All must hold for a supersede to execute.
-      const believed = candidate.basis === 'stated' || candidate.basis === 'corrected';
-      const gates = candidate.relation === 'updates' && !!target && target.status === 'active'
-        && !opts.heldFor
-        && believed
-        && !!candidate.quote
-        && hasUpdateMarkers(candidate.quote)
-        && contentJaccard(candidate.content, target.body) >= supersedeMinJaccard(candidate.content, target.body);
+      const gates = permitsReplacement(candidate, target, opts.heldFor);
       // Learned late: this conversation is OLDER than the record it updates. The newer one stands;
       // this one is filed as the version it replaced, not as a contradiction to resolve.
       const historical = !!opts.history && gates && timeOf(target!) > observed.getTime();
@@ -550,6 +620,422 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
     try { await ensureEmbedded(cache, embedder, toEmbed, toEmbed.length); } catch { /* write never depends on network */ } finally { cache.close(); }
   }
   return result;
+}
+
+interface PreparedCandidate {
+  candidate: Candidate;
+  key: string;
+  recordId: string;
+  target?: ExpectedRecord;
+  duplicate?: true;
+}
+
+export interface PreparedExtraction {
+  version: 1 | 2;
+  operationId: string;
+  candidates: PreparedCandidate[];
+}
+
+export interface PreparedExtractionOptions extends ExtractOptions {
+  operationId: string;
+  /** True only for a capture consisting of one personally entered segment, with no pasted or assistant text. */
+  singleUserCapture?: boolean;
+  /** Individual redacted user segments, with pasted, reported and assistant segments excluded. */
+  ownSegments: readonly string[];
+  /** Announces the admitted record revisions before the model call; a transport can recheck and log actual sends. */
+  onModelRecords?: (records: readonly ExpectedRecord[]) => void;
+}
+
+export interface ApplyPreparedExtractionOptions extends ExtractOptions {
+  ownSegments: readonly string[];
+  completed?: ReadonlySet<number>;
+  onOutcome?: (outcome: ExtractOutcome, index: number) => void;
+}
+
+const REPORTED_SPEECH = /^(?:(?:我的|一个|有个|那位)?(?:同事|朋友|同学|客户|老师|老板|家人|对方|他|她|他们|她们|作者|文章|有人|据说)|(?:my |a |the )?(?:colleague|coworker|friend|teacher|boss|client|author|article|someone|he|she|they)\b).*?(?:说|称|提到|讲|推荐|建议|认为|觉得|喜欢|偏好|想|习惯|reports?\b|says?\b|said\b|recommends?\b|suggests?\b|prefers?\b|likes?\b)/iu;
+const UNFINISHED_REPORT = /(?:说|表示|讲|称|推荐|建议|认为|觉得)(?:过|了?(?:一?[句声]|这样的话))?\s*[:：]?\s*$|\b(?:said|says?|recommended|recommends?|suggested|suggests?)(?:\s+(?:yesterday|today|earlier|once))?\s*[:：]?\s*$/iu;
+const ATTRIBUTION_PREFIX = /^(?:according to\b|据.*(?:称|所说)$|(?:如果|假如|假设|要是|举个例子)|(?:if|suppose|for example)\b)/iu;
+const CLAUSE_BREAK = /[，,。！？!?；;\r\n]/u;
+const QUESTION = /^[?？]$/u;
+const QUOTES: Readonly<Record<string, string>> = { '“': '”', '‘': '’', '「': '」', '『': '』', '《': '》', '"': '"', '`': '`' };
+
+function claimKey(text: string): string {
+  return text.normalize('NFKC').toLowerCase().trim()
+    .replace(/^(?:我(?![们方])(?:自己|本人)?|用户(?:自己|本人)?|本人|i\b|(?:the )?user\b)\s*/iu, '')
+    .replace(/[\s。，,;；.!！?？]+$/gu, '').replace(/\s+/gu, '');
+}
+
+const QUOTED_OR_CONDITIONAL = /^[>“‘「『`"']|(?:吗|么|是否|是不是|假如|假设|如果|要是|听说|^据说)/u;
+const SPEECH_INTRO = /(?:说|表示|写道|提到|告诉我)(?:过|了)?\s*[:：“「『"]|^(?!我|本人)[\p{Script=Han}·]{1,6}(?:说(?!明|法|服)|表示|写道|告诉我)|^(?!I\b).+\b(?:said|says|wrote|told me)\b/iu;
+
+function supportingClause(candidate: Candidate, segments: readonly string[], verbatim: boolean): { text: string; reported: boolean } | undefined {
+  const quote = candidate.quote;
+  const claim = claimKey(candidate.content);
+  if (!quote || !claim || (!verbatim && !/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(quote))) return undefined;
+  for (const segment of segments) {
+    let offset = segment.indexOf(quote);
+    if (offset < 0) continue;
+    let start = 0;
+    let first = -1;
+    let close: string | undefined;
+    let continuation = false;
+    let reported = false;
+    for (let i = 0; i <= segment.length && offset >= 0; i += 1) {
+      const char = segment[i];
+      if (close && char !== undefined) {
+        if (char === close) close = undefined;
+        continue;
+      }
+      if (char && QUOTES[char]) { close = QUOTES[char]; continue; }
+      const period = char === '.' && (i === segment.length - 1 || /\s/u.test(segment[i + 1]!));
+      if (char && !period && !CLAUSE_BREAK.test(char)) continue;
+      const part = segment.slice(start, i).trim();
+      const assertion = !close && !continuation && !QUESTION.test(char ?? '') && !QUOTED_OR_CONDITIONAL.test(part);
+      if (verbatim) {
+        // Previously saved plans used a complete clause as both the card and its evidence.
+        while (offset >= 0 && offset + quote.length <= start) offset = segment.indexOf(quote, offset + 1);
+        if (part && assertion && part.length <= 500 && offset >= 0 && offset < i && claim === claimKey(part)) {
+          return { text: part, reported: REPORTED_SPEECH.test(part) };
+        }
+      } else if (part && offset < i) {
+        if (first < 0) first = start;
+        reported ||= REPORTED_SPEECH.test(part) || SPEECH_INTRO.test(part);
+        const eligible = assertion && !ATTRIBUTION_PREFIX.test(part);
+        const endsHere = offset + quote.length <= i + (char ? 1 : 0);
+        if (eligible && endsHere) {
+          const text = segment.slice(first, i).trim();
+          if (!reported || (first === start && claim === claimKey(text))) return { text, reported };
+        }
+        if (!eligible || endsHere) {
+          offset = segment.indexOf(quote, i + 1);
+          first = -1;
+          reported = false;
+        }
+      }
+      // A name we don't know can still introduce a quote: "张三说了句，我喜欢…".
+      if (part) continuation = (UNFINISHED_REPORT.test(part) || ATTRIBUTION_PREFIX.test(part)) && (char === '，' || char === ',');
+      start = i + 1;
+    }
+  }
+  return undefined;
+}
+
+function redactCandidate(candidate: Candidate): Candidate {
+  return {
+    ...candidate,
+    title: redact(candidate.title).text.replace(/\s+/g, ' ').slice(0, TITLE_CHARS),
+    content: redact(candidate.content).text.slice(0, MAX_CONTENT_CHARS),
+    quote: candidate.quote ? redact(candidate.quote).text.slice(0, 500) : undefined,
+    entities: undefined,
+  };
+}
+
+function redactCandidateInput(value: unknown, transcript: string, ownWords: string): unknown {
+  if (!value || typeof value !== 'object') return value;
+  const input = value as Record<string, unknown>;
+  const clean: Record<string, unknown> = { ...input, entities: undefined };
+  for (const field of ['title', 'content', 'source_excerpt'] as const) {
+    const text = input[field];
+    if (typeof text === 'string') clean[field] = redact(text).text;
+  }
+  const excerpt = typeof clean.source_excerpt === 'string' ? clean.source_excerpt.trim() : '';
+  // Some models include renderForExtraction's speaker label in an otherwise verbatim quote.
+  if (excerpt.startsWith('用户：') && transcript.includes(excerpt) && !ownWords.includes(excerpt)) {
+    clean.source_excerpt = excerpt.slice('用户：'.length).trimStart();
+  }
+  if (Array.isArray(input.applies_to)) {
+    clean.applies_to = input.applies_to.map((entry) => typeof entry === 'string' ? redact(entry).text : undefined);
+  }
+  return clean;
+}
+
+// Duration and disposition are separate: liking one thing does not say one has always done so.
+const HABITUAL = /长期|一贯|一向|向来|总是|始终|惯常|通常|经常|平时|平常|每次|每天|每周|一直|默认|以后都|\b(?:long[- ]term|always|consistently|habitually|usually|regularly|daily|weekly|by default)\b/iu;
+const UNIVERSAL = /一律|所有|任何|一切|全部|从来|从不|\b(?:every|all|any|never)\b/iu;
+const DISPOSITION = /习惯|偏爱|偏好|倾向|喜欢|喜爱|讨厌|更愿意|一般会|原则|看重|重视|\b(?:prefer(?:s|red|ence)?|likes?|dislikes?|habits?|tends? to|principles?|values?)\b/iu;
+const EXCLUDES_ALTERNATIVE = /而非|而不(?:是|用|接受|愿)|只(?:会|用|说|要用)|仅(?:仅)?(?:用|使用|接受)|拒绝(?:用|使用)|\b(?:rather than|instead of|but not|exclusively|only (?:use[sd]?|accepts?))\b/iu;
+
+function extendsToTrait(candidate: Candidate, clause: string): boolean {
+  const claim = candidate.title + '\n' + candidate.content;
+  if (UNIVERSAL.test(claim) && !UNIVERSAL.test(clause)) return true;
+  if (HABITUAL.test(claim) && !HABITUAL.test(clause)) return true;
+  if (candidate.kind !== 'trait' && !(SELF_FACETS as readonly string[]).includes(candidate.facet)
+    && !/(?:用户|本人|^我|\b(?:user|I)\b)/iu.test(claim)) return false;
+  if (candidate.kind !== 'trait' && /这[轮次回]|此次|当时|\b(?:this time|on this occasion)\b/iu.test(claim)) return false;
+  return (candidate.kind === 'trait' || DISPOSITION.test(claim)) && !DISPOSITION.test(clause) && !HABITUAL.test(clause) && !UNIVERSAL.test(clause);
+}
+
+const NEGATION = /并非|并不|从未|从不|没有|没|不|未曾|\b(?:never|not)\b|n['’]t\b/iu;
+/** A quote clipped right after “不” can reverse a statement, even though it occurs verbatim. */
+function losesNegation(candidate: Candidate, source: string): boolean {
+  if (!NEGATION.test(source) || NEGATION.test(candidate.content)) return false;
+  return !NEGATION.test(candidate.quote ?? '') || claimKey(candidate.content).includes(claimKey(source.replace(NEGATION, '')));
+}
+
+const wordSegments = new Intl.Segmenter('zh', { granularity: 'word' });
+
+/** In a mixed turn, words supplied only by another speaker cannot fill in the user's own claim. */
+function borrowsReportedWords(content: string, source: string, segments: readonly string[]): boolean {
+  const reports = segments.flatMap((segment) => segment.split(CLAUSE_BREAK))
+    .map((part) => part.trim()).filter((part) => REPORTED_SPEECH.test(part) || SPEECH_INTRO.test(part));
+  if (!reports.length) return false;
+  for (const report of reports) {
+    for (const word of wordSegments.segment(report)) {
+      if (word.isWordLike && word.segment.length >= 2 && content.includes(word.segment) && !source.includes(word.segment)) return true;
+    }
+  }
+  return false;
+}
+
+function needsOriginalWording(candidate: Candidate, source: string): boolean {
+  const summary = candidate.title + '\n' + candidate.content;
+  if (EXCLUDES_ALTERNATIVE.test(summary) && !EXCLUDES_ALTERNATIVE.test(source)) return true;
+  if (divergentNumbers(candidate.content, source)) return true;
+  if (NEGATION.test(source) && !NEGATION.test(candidate.content)) return true;
+  // A short assessment may retain the subject while changing its entire predicate.
+  const assessment = /^(.{1,50}?(?:很|非常|十分|\s+is\s+))([\p{L}]{1,20})[。.!！]*$/iu.exec(source);
+  return !!assessment && claimKey(candidate.content).includes(claimKey(assessment[1]!))
+    && !claimKey(candidate.content).includes(claimKey(assessment[2]!));
+}
+
+function archiveAttribution(candidate: Candidate, ownSegments: readonly string[], verbatim = false): { candidate: Candidate; heldFor?: string; reported?: boolean } {
+  const clean = redactCandidate(candidate);
+  const hit = scanMemoryText([clean.title, clean.content, clean.quote].filter(Boolean).join('\n'))[0];
+  const clause = supportingClause(clean, ownSegments, verbatim);
+  const onlyRedactions = /^(?:\s*\[已隐去:[^\]]+\][\s。.!！]*)+$/u.test(clean.content);
+  const literal = !!clause && clause.text.length <= MAX_CONTENT_CHARS && claimKey(clean.content) === claimKey(clause.text);
+  if (!clause || hit || (!verbatim && (onlyRedactions || losesNegation(clean, clause.text)
+    || (!literal && borrowsReportedWords(clean.content, clause.text, ownSegments))))) {
+    return {
+      candidate: { ...clean, basis: 'inferred', quote: undefined },
+      heldFor: hit ? `injection:${hit.pattern}` : 'attribution:unverified',
+    };
+  }
+  // Keep the surrounding words as evidence when the model quoted just part of the clause.
+  const quote = verbatim || (clause.text.length <= 500 && clause.text.length > (clean.quote?.length ?? 0)) ? clause.text : clean.quote;
+  const grounded = literal ? { ...clean, title: clause.text.slice(0, TITLE_CHARS), content: clause.text, quote } : { ...clean, quote };
+  if (clause.reported) {
+    return { candidate: { ...grounded, kind: 'fact', facet: 'fact', proficiency: undefined, basis: 'stated' }, reported: true };
+  }
+  if (!verbatim && extendsToTrait(grounded, clause.text)) {
+    if (literal && (clean.basis === 'stated' || clean.basis === 'corrected')) {
+      return { candidate: { ...grounded, kind: 'fact' } };
+    }
+    return { candidate: { ...grounded, kind: 'trait', basis: clean.basis === 'observed' ? 'observed' : 'inferred' } };
+  }
+  if (!verbatim && !literal && (clean.basis === 'stated' || clean.basis === 'corrected') && needsOriginalWording(clean, clause.text)) {
+    const words = clause.text.length <= MAX_CONTENT_CHARS ? clause.text : clean.quote!;
+    return { candidate: { ...grounded, content: words, title: words.slice(0, TITLE_CHARS) } };
+  }
+  return { candidate: grounded };
+}
+
+/** File the user's own dated episode in its original words. No fields from a model paraphrase become facts. */
+function verbatimDatedEpisode(candidates: Candidate[], ownSegments: string[], opts: PreparedExtractionOptions): Candidate | undefined {
+  const [proposed] = candidates;
+  if (!opts.singleUserCapture || ownSegments.length !== 1 || candidates.length > 1 || !opts.referenceDate || !opts.timeZone) return undefined;
+  if (proposed && (proposed.kind !== 'episode' || proposed.relation === 'updates'
+    || scanMemoryText([proposed.title, proposed.content, proposed.quote].join('\n')).length)) return undefined;
+  const text = ownSegments[0]!.trim();
+  if (!text || text.length > 500) return undefined;
+  const day = relativeDay(text.replace(/^我(?:们)?\s*/u, ''), opts.referenceDate, opts.timeZone);
+  if (!day || !/[\p{L}\p{N}]/u.test(day.remainder) || REPORTED_SPEECH.test(day.remainder)
+    || ATTRIBUTION_PREFIX.test(day.remainder) || /^[>“‘「『`"']/u.test(day.remainder)
+    || /什么|谁|怎么|哪里|哪[个天种]|\b(?:who|what|why|when|where|how)\b/iu.test(day.remainder)
+    || /[今明昨前后][天日夜晚]|\b(?:today|tomorrow|yesterday)\b/iu.test(day.remainder)) return undefined;
+  const literal: Candidate = {
+    title: text.slice(0, TITLE_CHARS), content: text, quote: text, kind: 'episode', facet: 'note',
+    basis: 'stated', relation: 'new', eventDate: day.date, appliesTo: [],
+  };
+  const checked = archiveAttribution(literal, ownSegments, true);
+  if (checked.heldFor || checked.reported) return undefined;
+  if (!proposed) return checked.candidate;
+  const original = archiveAttribution(proposed, ownSegments, true);
+  return !original.heldFor && !original.reported && original.candidate.content === checked.candidate.content
+    ? { ...original.candidate, basis: proposed.basis === 'corrected' ? 'corrected' : 'stated', eventDate: day.date }
+    : checked.candidate;
+}
+
+function archiveMatchKey(space: string | null, facet: Facet, body: string, kind?: Kind, eventDate?: string): string {
+  return JSON.stringify([space, facet, claimKey(body), kind, kind === 'episode' ? eventDate : undefined]);
+}
+
+/** A copy of an existing memory in the prompt cannot supply new evidence for itself. */
+function supportsExisting(vault: Vault, candidate: Candidate, item: Item): boolean {
+  if (!candidate.quote) return false;
+  const quote = claimKey(candidate.quote);
+  if (quote === claimKey(item.body)) return true;
+  const created = item.recordOperations?.find((op) => op.action === 'created' || op.action === 'superseded');
+  if (!created?.digest) return false;
+  const saved = item.rev === created.rev ? item
+    : parseItem(vault.revisions(item.id).find((revision) => revision.rev === created.rev)?.text ?? '', item.space);
+  return !!saved && recordDigest(saved) === created.digest && saved.body === item.body
+    && saved.evidence.some((e) => !e.untrusted && e.quote && claimKey(e.quote) === quote);
+}
+
+function isCandidate(value: unknown): value is Candidate {
+  if (!value || typeof value !== 'object') return false;
+  const c = value as Partial<Candidate>;
+  return typeof c.title === 'string' && c.title.length <= TITLE_CHARS
+    && typeof c.content === 'string' && !!c.content.trim() && c.content.length <= MAX_CONTENT_CHARS
+    && (c.quote === undefined || (typeof c.quote === 'string' && c.quote.length <= 500))
+    && isKind(c.kind) && isBasis(c.basis) && isFacet(c.facet)
+    && (c.proficiency === undefined || isProficiency(c.proficiency))
+    && (c.eventDate === undefined || (typeof c.eventDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.eventDate)))
+    && Array.isArray(c.appliesTo) && c.appliesTo.length <= 4 && c.appliesTo.every((ctx) => typeof ctx === 'string' && isValidContext(ctx))
+    && (c.relation === 'same' || c.relation === 'updates' || c.relation === 'extends' || c.relation === 'new');
+}
+
+export function isPreparedExtraction(value: unknown): value is PreparedExtraction {
+  if (!value || typeof value !== 'object') return false;
+  const { version, operationId, candidates } = value as Partial<PreparedExtraction>;
+  if ((version !== 1 && version !== 2) || typeof operationId !== 'string' || !operationId.trim() || operationId.length > 160
+    || !Array.isArray(candidates) || candidates.length > MAX_EXTRACTION_BATCH) return false;
+  return candidates.every((slot, index) => {
+    if (!slot || typeof slot !== 'object' || !isCandidate(slot.candidate)) return false;
+    const { key, id } = appExtractionSlot(operationId, index);
+    const target = slot.target;
+    return slot.key === key && slot.recordId === id
+      && (slot.duplicate === undefined || slot.duplicate === true)
+      && (target === undefined || !!(target && typeof target.id === 'string' && !!target.id
+        && Number.isSafeInteger(target.rev) && target.rev > 0 && typeof target.digest === 'string' && /^[a-f0-9]{64}$/.test(target.digest)));
+  });
+}
+
+const expectedRecord = (item: Item): ExpectedRecord => ({ id: item.id, rev: item.rev ?? 1, digest: recordDigest(item) });
+
+export function checkExtractionModelRecords(vault: Vault, records: readonly ExpectedRecord[], policy: ClientPolicy, context?: string): boolean {
+  return records.every((record) => {
+    const current = vault.getCurrent(record.id)?.item;
+    return !!current && (current.rev ?? 1) === record.rev && recordDigest(current) === record.digest
+      && !refusal(policy, current, { context });
+  });
+}
+
+/** Make a redacted operation plan outside the write lock. Only record references and normalized candidates survive. */
+export async function prepareExtraction(vault: Vault, conversationText: string, opts: PreparedExtractionOptions): Promise<PreparedExtraction> {
+  if (!opts.operationId.trim() || opts.operationId.length > 160) throw new Error('invalid extraction operation id');
+  const policy = opts.policy ?? vault.policy('app');
+  const ownSegments = opts.ownSegments.map((segment) => redact(segment).text);
+  const scoped = { ...opts, policy, ownWords: ownSegments.join('\n'), ownQuotesOnly: true, guide: opts.guide ? redact(opts.guide).text : undefined };
+  const prepared = await prepareCandidates(vault, redact(conversationText).text, scoped, true, opts.onModelRecords);
+  const literal = verbatimDatedEpisode(prepared.candidates, ownSegments, opts);
+  const candidates = literal ? [literal] : prepared.candidates;
+  const existingHits = prepared.existingHits;
+  if (!candidates.length) return { version: 2, operationId: opts.operationId, candidates: [] };
+  const { live, resolveTargetSpace } = extractionTargets(scoped);
+  const known = new Map<string, Item>(vault.list({ ...live, limit: 5000 })
+    .filter((hit) => !refusal(policy, hit.item, { context: opts.context }))
+    .map(({ item }) => [archiveMatchKey(item.space, item.facet, item.body, item.kind, item.eventDate), item] as const));
+  const seen = new Set<string>();
+  const slots = candidates.map((raw, index): PreparedCandidate => {
+    const clean = redactCandidate(raw);
+    const checked = archiveAttribution(clean, ownSegments);
+    const { candidate, heldFor, reported } = checked;
+    const space = resolveTargetSpace(candidate.facet);
+    const print = archiveMatchKey(space, candidate.facet, candidate.content, candidate.kind, candidate.eventDate);
+    const exact = heldFor ? undefined : known.get(print);
+    const unsupportedCopy = exact && !supportsExisting(vault, candidate, exact);
+    const signature = `${unsupportedCopy ? 'attribution:unverified' : heldFor ?? ''}\n${print}`;
+    const duplicate = seen.has(signature);
+    seen.add(signature);
+    const linked = candidate.linkedIndex === undefined ? undefined : existingHits[candidate.linkedIndex]?.item;
+    const update = !heldFor && !reported && candidate.relation === 'updates' && linked?.space === space && linked.facet === candidate.facet;
+    const target = unsupportedCopy ? undefined : exact ?? (update ? linked : undefined);
+    const relation = !target ? 'new' : exact ? 'same' : 'updates';
+    const { key, id } = appExtractionSlot(opts.operationId, index);
+    return {
+      candidate: { ...clean, quote: unsupportedCopy ? undefined : clean.quote, relation, linkedIndex: undefined }, key, recordId: id,
+      ...(target ? { target: expectedRecord(target) } : {}), ...(duplicate ? { duplicate: true } : {}),
+    };
+  });
+  return { version: 2, operationId: opts.operationId, candidates: slots };
+}
+
+function applyArchiveSlot(
+  vault: Vault, slot: PreparedCandidate, opts: ApplyPreparedExtractionOptions, resolveTargetSpace: (facet: Facet) => string | null,
+  now: Date, observed: Date, ownSegments: readonly string[], policy: ClientPolicy, version: PreparedExtraction['version'],
+): ExtractOutcome {
+  const checked = archiveAttribution(slot.candidate, ownSegments, version === 1);
+  const { candidate } = checked;
+  if (slot.duplicate) return { candidate, action: 'duplicate' };
+  const permission = permissionsOf(policy);
+  const space = resolveTargetSpace(candidate.facet);
+  if (!permission.propose || !space) return { candidate, action: 'review' };
+
+  const heldFor = opts.heldFor ?? (!permission.write ? `untrusted-client:${policy.name}` : checked.heldFor);
+  const evidence = { ref: opts.sourceRef, quote: candidate.quote, at: observed.toISOString() };
+  const target = slot.target ? vault.getCurrent(slot.target.id)?.item : undefined;
+  const eligible = !!(target && !refusal(policy, target, { context: opts.context, now }));
+  const expected = !!(target && slot.target && (target.rev ?? 1) === slot.target.rev && recordDigest(target) === slot.target.digest && eligible);
+  if (candidate.relation === 'same' && slot.target) {
+    const allowApply = eligible && !checked.heldFor && (version === 1 || supportsExisting(vault, candidate, target!));
+    const applied = vault.supportOnce(slot.target, slot.key, evidence, now, { mayPromote: !heldFor, allowApply });
+    return { candidate, ...applied, ...(eligible ? { target } : {}) };
+  }
+  // At recovery the old record may already be replaced by this exact operation. Its marker and digest
+  // are checked again by Vault before it completes the staged record.
+  const replacedHere = !!(target && canServe(policy, target) && target.recordOperations?.some((op) => op.key === slot.key && op.action === 'replaced'));
+  const activeTarget = replacedHere && target ? { ...target, status: 'active' as const } : target;
+  const allowedReplacement = !checked.reported && (expected || replacedHere) && permitsReplacement(candidate, activeTarget, heldFor)
+    && !!candidate.quote && claimKey(candidate.content) === claimKey(candidate.quote);
+  const olderThanTarget = allowedReplacement && observed.getTime() < Date.parse(target!.validFrom ?? target!.created);
+  const gates = allowedReplacement && !olderThanTarget;
+  const input: RememberInput = {
+    body: candidate.content, title: candidate.title, facet: candidate.facet, kind: candidate.kind, basis: candidate.basis,
+    appliesTo: candidate.appliesTo, proficiency: candidate.proficiency, eventDate: candidate.eventDate, evidence: [evidence],
+    space, source: opts.source, heldFor, supersedes: gates ? target?.id : undefined,
+    conflictsWith: expected && !gates && candidate.relation === 'updates' ? [target!.id] : undefined,
+    observedAt: observed.toISOString(),
+  };
+  const applied = vault.rememberOnce(input, { key: slot.key, id: slot.recordId, replacement: slot.target }, now, {
+    allowCreate: !slot.target || (expected && !olderThanTarget),
+  });
+  return { candidate, ...applied, ...(eligible ? { target } : {}) };
+}
+
+/** Apply a saved desktop plan with the latest permissions and source segments, without network or model calls. */
+export function applyPreparedExtraction(vault: Vault, plan: PreparedExtraction, opts: ApplyPreparedExtractionOptions): ExtractResult {
+  if (!isPreparedExtraction(plan)) throw new Error('invalid prepared extraction');
+  const result = emptyExtractResult();
+  const ownSegments = opts.ownSegments.map((segment) => redact(segment).text);
+  return vault.locked(() => vault.batch(() => {
+    const policy = opts.policy ?? vault.policy('app');
+    const { resolveTargetSpace } = extractionTargets({ ...opts, policy });
+    const now = new Date();
+    const observed = opts.observedAt && opts.observedAt.getTime() < now.getTime() ? opts.observedAt : now;
+    for (let index = 0; index < plan.candidates.length; index += 1) {
+      if (opts.completed?.has(index)) continue;
+      const outcome = applyArchiveSlot(vault, plan.candidates[index]!, opts, resolveTargetSpace, now, observed, ownSegments, policy, plan.version);
+      result.outcomes.push(outcome);
+      if (outcome.action === 'reinforced') result.reinforced += 1;
+      else if (outcome.action === 'duplicate') result.duplicates += 1;
+      else if (outcome.action !== 'review') {
+        result.created += 1;
+        if (outcome.action === 'held') result.held += 1;
+        if (outcome.action === 'conflict') result.conflicts += 1;
+        if (outcome.action === 'superseded') result.superseded += 1;
+        if (outcome.item?.status === 'hypothesis') result.hypotheses += 1;
+      }
+      opts.onOutcome?.(outcome, index);
+    }
+    return result;
+  }));
+}
+
+export function cancelPreparedExtraction(vault: Vault, plan: PreparedExtraction): void {
+  if (!isPreparedExtraction(plan)) throw new Error('invalid prepared extraction');
+  vault.cancelExtractionOperations(plan.operationId, plan.candidates.length);
+}
+
+/** Read completed operations for local cards, including when a worker stopped before storing its checkpoint. */
+export function preparedExtractionOutcomes(vault: Vault, plan: PreparedExtraction): { index: number; outcome: ExtractOutcome }[] {
+  if (!isPreparedExtraction(plan)) throw new Error('invalid prepared extraction');
+  return vault.locked(() => plan.candidates.flatMap((slot, index) => {
+    const id = slot.candidate.relation === 'same' ? slot.target?.id : slot.recordId;
+    const effect = id && vault.extractionEffect(id, slot.key);
+    return effect ? [{ index, outcome: { ...effect, candidate: redactCandidate(slot.candidate) } }] : [];
+  }));
 }
 
 // ---------------------------------------------------------------------------

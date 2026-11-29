@@ -1,4 +1,4 @@
-import type { Item, Launch } from '@zhiwo/core';
+import type { AppTurnAnswerState, AppTurnCardRef, AppTurnExtractionState, Item, Launch } from '@zhiwo/core';
 import type { PendingAuthRequest, TokenInfo } from '@zhiwo/server';
 
 export interface TunnelState {
@@ -53,6 +53,8 @@ export interface AppRuntimeHooks {
   installCliSymlink?: () => { ok: boolean; path?: string; error?: string };
   openVaultFolder?: () => boolean;
   fetchImpl?: typeof fetch;
+  wakeAppArchive?: () => void;
+  enableDurableChat?: boolean;
 }
 
 export interface ChatMessageInput {
@@ -69,4 +71,56 @@ export interface ChatTurnResult {
   offlineMode: boolean;
   incognito: boolean;
   degraded?: string;
+}
+
+export type AppChatIntent = 'capture' | 'ask' | 'lookup';
+
+export interface AppChatPart {
+  kind: 'typed' | 'pasted' | 'quoted';
+  text: string;
+}
+
+export interface AppChatTurnKey {
+  conversationId: string;
+  turnId: string;
+  incognito?: boolean;
+}
+
+export interface AppChatTurnInput extends AppChatTurnKey {
+  intent: AppChatIntent;
+  parts: AppChatPart[];
+  context?: string;
+  cwd?: string;
+  sourceOnly?: boolean;
+  directNote?: boolean;
+}
+
+export interface AppChatTurn extends ChatTurnResult {
+  turnId: string;
+  intent: AppChatIntent;
+  input: string;
+  status: Exclude<AppTurnAnswerState, 'not_requested'>;
+  extraction: AppTurnExtractionState;
+  cardRefs: AppTurnCardRef[];
+  acceptedAt: string;
+  error?: string;
+  extractionError?: string;
+}
+
+export type AppChatEvent = Required<AppChatTurnKey> & (
+  | { type: 'turn.accepted' | 'answer.ready'; turn: AppChatTurn }
+  | { type: 'answer.delta'; delta: string; reset?: boolean }
+);
+
+export interface AppChatHistory {
+  conversationId: string;
+  turns: AppChatTurn[];
+  legacyMessages: ChatMessageInput[];
+}
+
+export interface AppChatSummary {
+  conversationId: string;
+  updatedAt: string;
+  title: string;
+  turnCount: number;
 }

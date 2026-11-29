@@ -83,7 +83,8 @@ export function sourcesCommand(vault: Vault, rest: string[], o: Opts, out: Out):
   }
   if (sub === 'extract' || sub === 'park') {
     const s = vault.sources.update(ref!, { extract: sub === 'extract' });
-    out(sub === 'extract' ? `${s.client}:${s.id} 会在下次 zhiwo process 时抽取。` : `${s.client}:${s.id} 只存不抽取。`);
+    const status = !s.extract ? '只存不抽取' : s.extractionOwner ? '已允许归档' : '会在下次 zhiwo process 时抽取';
+    out(`${s.client}:${s.id} ${status}。`);
     return;
   }
   if (sub === 'local-only' || sub === 'allow-cloud') {
@@ -195,7 +196,7 @@ export function spawnWorker(home: string, launch: { node: string; bin: string })
 export async function processCommand(vault: Vault, o: Opts, out: Out): Promise<void> {
   if (o.status) {
     const st = pipelineStatus(vault, { includeParked: o['include-backfill'] === true });
-    out(`来源 ${st.sources} 份（其中 ${st.parked} 份只存不抽取）`);
+    out(`来源流水线 ${st.sources} 份（其中 ${st.parked} 份只存不抽取）`);
     out(`已抽取完 ${st.caughtUp} 份 · 待处理 ${st.pending} 个窗口 · 会话还在进行 ${st.open} 份 · 失败 ${st.failed} 份 · 提示词已更新待重跑 ${st.outdated} 份${st.blockedLocalOnly ? ` · 仅本地等待 ${st.blockedLocalOnly} 份` : ''}`);
     if (st.pending) out(`待处理部分约 ${wan(st.pendingTokens)} 输入 token（不含模型输出）。`);
     if (st.blockedLocalOnly) out('标为仅本地的来源：配置本地 ZHIWO_LLM_BASE_URL 后抽取，或用 zhiwo sources allow-cloud <来源> 放行。');

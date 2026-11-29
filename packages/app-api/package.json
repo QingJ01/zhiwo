@@ -28,6 +28,7 @@
   },
   "dependencies": {
     "@zhiwo/core": "0.1.0",
+    "@zhiwo/pi-runtime": "0.1.0",
     "@zhiwo/server": "0.1.0"
   }
 }
