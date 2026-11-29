@@ -182,7 +182,7 @@ export function GovernanceView({ initialSub, onRefreshPulse }: GovernanceViewPro
       <div className="page-wrap">
         <div className="between">
           <div>
-            <div className="eyebrow">OBSERVATORY</div><h1 className="title-lg">治理与观测</h1>
+            <div className="eyebrow">TASKS</div><h1 className="title-lg">任务</h1>
             <div className="muted">审核记忆，理解每一次读写与后台活动。</div>
           </div>
           <div className="tabs">

@@ -64,7 +64,7 @@ app = await _electron.launch({
   await message.fill('合成测试：无痕内容不会写入');
   await message.press('Enter');
   await page.getByText(/未回答也未写入资料库/).waitFor();
-  for (const [i, name] of [[2, '治理与观测'], [3, '记忆'], [4, '连接'], [5, '设置']]) {
+  for (const [i, name] of [[2, '任务'], [3, '记忆'], [4, '连接'], [5, '设置']]) {
     await button(name).click();
     await heading(name).waitFor();
     await page.screenshot({ scale: "css", path: join(output, '0' + i + '-page.png'), animations: 'disabled' });
@@ -144,7 +144,7 @@ app = await _electron.launch({
       await page.evaluate((value) => { localStorage.setItem('zhiwo-theme', value); }, theme);
       await page.reload();
       await heading('今天，想聊点什么？').waitFor();
-      for (const [name, id] of [['对话','chat'],['治理与观测','governance'],['记忆','memory'],['连接','connect'],['设置','settings']]) {
+      for (const [name, id] of [['对话','chat'],['任务','governance'],['记忆','memory'],['连接','connect'],['设置','settings']]) {
         await button(name).click();
         await heading(id === 'chat' ? '今天，想聊点什么？' : name).waitFor();
         await page.evaluate(async () => { await document.fonts.ready; });
@@ -223,7 +223,7 @@ if (reference) {
     for (const { viewport, theme, name, key } of screenshots) {
       await page.setViewportSize(viewport);
       await page.evaluate((value) => document.body.classList.toggle('dark', value === 'dark'), theme);
-      const target = page.locator('aside button').filter({ hasText: name }).first();
+      const target = page.locator('aside button').filter({ hasText: name === "任务" ? "治理与观测" : name }).first();
       await target.evaluate((element) => element.click());
       await page.screenshot({ scale:'css', path:join(output,'reference-' + key + '.png'),animations:'disabled' });
     }

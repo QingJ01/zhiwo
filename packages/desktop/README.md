@@ -7,7 +7,7 @@
 - `src/main/`：Electron 主进程——单实例、自定义协议 `zhiwo-app://`、严格沙箱窗口（`contextIsolation + sandbox`）、托盘常驻、IPC 桥接、本地 HTTP MCP 服务、`Tailscale / Cloudflare` 隧道托管、`.zhiwo/` 文件变更实时监听、内置 `cli` 包装与 `~/.local/bin/zhiwo` 安装器。
 - `src/preload/index.cts`：`contextBridge` 白名单脚本（编译输出为 CJS `.cjs`）。
 - `src/worker/job-worker.ts`：Electron `utilityProcess` 后台工作进程，承担批量导入、回填、抽取归纳、补建向量、全库重建索引与增量同步。
-- `src/renderer/`：React + TypeScript 工作台。对话为首页，后台状态集中在治理与观测；记忆、连接和设置分别有独立页面。
+- `src/renderer/`：React + TypeScript 工作台。对话为首页，后台状态集中在任务；记忆、连接和设置分别有独立页面。
 - `electron-builder.yml`：macOS 打包配置（含 `packages/cli/dist`、`packages/dsh-plugin/dist`、`sqlite-vec` 的 `asarUnpack` 清单）。
 
 ## 运行

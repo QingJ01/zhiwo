@@ -79,7 +79,7 @@ export default function App() {
   };
 
   const pages = [
-    ['chat', '对话', 'chat'], ['governance', '治理与观测', 'inbox'],
+    ['chat', '对话', 'chat'], ['governance', '任务', 'inbox'],
     ['memories', '记忆', 'book'], ['connect', '连接', 'plug'],
   ] as const;
   function newChat() {
