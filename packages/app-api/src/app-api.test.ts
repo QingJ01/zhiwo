@@ -46,6 +46,35 @@ afterEach(() => {
 });
 
 describe('@zhiwo/app-api', () => {
+  it('returns public preferences without returning saved secrets', async () => {
+    const api = createAppApi(hooks);
+    const result = await api.saveAppPreferences({ syncToken: 'synthetic-secret', cloudflareToken: 'synthetic-tunnel', closeToTray: false });
+    expect(result).toEqual({ ok: true });
+    const settings = await api.getSettings();
+    expect(settings.prefs.closeToTray).toBe(false);
+    expect(settings.sync.hasToken).toBe(true);
+    expect(JSON.stringify(settings)).not.toContain('synthetic-secret');
+    expect(JSON.stringify(settings)).not.toContain('synthetic-tunnel');
+  });
+
+  it('halts an aborted chat before opening or writing the vault', async () => {
+    const api = createAppApi(hooks);
+    const signal = AbortSignal.abort();
+    await expect(api.streamAppChat({ messages: [{ role: 'user', content: 'Synthetic cancelled message' }] }, undefined, signal)).rejects.toThrow();
+    expect(await api.listAppChats()).toEqual([]);
+    expect((await api.queryMemories()).items).toEqual([]);
+  });
+
+  it('keeps incognito retrieval out of memory and receipts', async () => {
+    const api = createAppApi(hooks);
+    await api.createMemory({ body: 'Synthetic cedar protocol', facet: 'note', visibility: 'agents' });
+    const before = (await api.getObservability()).receipts;
+    const result = await api.streamAppChat({ messages: [{ role: 'user', content: '? cedar protocol' }], incognito: true });
+    expect(result.usedMemories).toEqual([]);
+    expect(result.reply).not.toContain('cedar protocol');
+    expect((await api.getObservability()).receipts).toEqual(before);
+  });
+
   it('drives pulse, 6-in-1 governance, now.md proposal diff, and observability remediation', async () => {
     const api = createAppApi(hooks);
     const v = Vault.open(vaultDir);

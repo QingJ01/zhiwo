@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Icon } from '../Icon';
 import { FACET_LABELS, VISIBILITY_LABELS, fmtTime, rpc } from '../api';
 
 interface ChatTurn {
@@ -13,12 +14,13 @@ interface ChatTurn {
 }
 
 interface ChatViewProps {
+  initialHistoryId?: string;
   pulse: any;
   onRefreshPulse: () => void;
   onNavigate: (tab: 'chat' | 'governance' | 'memories' | 'connect', sub?: string) => void;
 }
 
-export function ChatView({ pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
+export function ChatView({ initialHistoryId, pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
   const [conversationId, setConversationId] = useState<string | undefined>(undefined);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [input, setInput] = useState('');
@@ -29,12 +31,20 @@ export function ChatView({ pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
   const [expandedMemTurn, setExpandedMemTurn] = useState<Record<string, boolean>>({});
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyList, setHistoryList] = useState<any[]>([]);
-  const [connectBusy, setConnectBusy] = useState<string | null>(null);
+  const [discover, showDiscover] = useState(() => localStorage.getItem('zhiwo-hide-discovery') !== '1');
+  const [editing, setEditing] = useState<{ id: string; body: string }>();
+  const [editBusy, setEditBusy] = useState(false);
+  const editDialog = useRef<HTMLDialogElement>(null);
+  const [commands, setCommands] = useState(false);
+  const composing = useRef(false);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const streamId = useRef<string | undefined>(undefined);
+  const follow = useRef(true);
   const [err, setErr] = useState('');
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight, behavior: 'smooth' });
+    if (follow.current && bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
   }, [turns, streamText]);
 
   const loadHistory = async () => {
@@ -62,8 +72,15 @@ export function ChatView({ pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
     }
   };
 
+  useEffect(() => {
+    if (initialHistoryId) void openChatSession(initialHistoryId);
+    return () => { if (streamId.current) void window.zhiwo?.stopChat(streamId.current); };
+  }, [initialHistoryId]);
+
   const handleNewChat = () => {
+    if (streamId.current) return;
     setConversationId(undefined);
+    setIncognito(false);
     setTurns([]);
     setStreamText('');
     setErr('');
@@ -72,7 +89,10 @@ export function ChatView({ pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
 
   const sendMessage = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
-    if (!text || streaming) return;
+    if (!text || streamId.current) return;
+    if (text === '/') { setCommands(true); return; }
+    if (/^\/remember\s+/.test(text)) { await quickSaveNote(text.replace(/^\/remember\s+/, '')); return; }
+    if (text === '/import') { onNavigate('connect', 'sources'); return; }
     if (!window.zhiwo) {
       setErr('桌面通信桥接未就绪');
       return;
@@ -83,6 +103,10 @@ export function ChatView({ pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
     const userTurn: ChatTurn = { id: `u-${Date.now()}`, role: 'user', content: text };
     const nextTurns = [...turns, userTurn];
     setTurns(nextTurns);
+    const id = crypto.randomUUID();
+    streamId.current = id;
+    let received = '';
+    follow.current = true;
     setStreaming(true);
     setStreamText('');
 
@@ -94,15 +118,16 @@ export function ChatView({ pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
         context: contextFilter.trim() || undefined,
       };
       const res = await window.zhiwo.streamChat<any>(payload, (delta) => {
-        setStreamText((prev) => prev + delta);
-      });
+        received += delta;
+        setStreamText(received);
+      }, id);
       setConversationId(res.conversationId);
       setTurns((prev) => [
         ...prev,
         {
           id: `a-${Date.now()}`,
           role: 'assistant',
-          content: res.reply || streamText,
+          content: res.reply || received,
           usedMemories: res.usedMemories ?? [],
           savedCards: res.savedCards ?? [],
           hypothesisCards: res.hypothesisCards ?? [],
@@ -111,16 +136,20 @@ export function ChatView({ pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
       ]);
       onRefreshPulse();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      if (String(e).includes('Chat generation cancelled')) {
+        if (received) setTurns((prev) => [...prev, { id, role: 'assistant', content: received + '\n\n（已停止生成）' }]);
+      } else setErr(e instanceof Error ? e.message : String(e));
     } finally {
+      streamId.current = undefined;
       setStreaming(false);
       setStreamText('');
     }
   };
 
-  const quickSaveNote = async () => {
-    const body = input.trim();
+  const quickSaveNote = async (value = input) => {
+    const body = value.trim();
     if (!body || streaming) return;
+    if (incognito) { setErr('无痕模式不会写入资料库。退出无痕后可直接保存。'); return; }
     setErr('');
     try {
       const res = await rpc<any>('createMemory', {
@@ -168,54 +197,33 @@ export function ChatView({ pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
     }
   };
 
-  const quickConnect = async (target: string) => {
-    setConnectBusy(target);
+  useEffect(() => {
+    if (editing) editDialog.current?.showModal();
+  }, [editing?.id]);
+
+  async function saveEdit() {
+    if (!editing || !editing.body.trim() || editBusy) return;
+    setEditBusy(true);
+    setErr('');
     try {
-      await rpc('applyAgentConnect', { target });
+      const updated = await rpc<any>('updateMemory', { id: editing.id, body: editing.body.trim() });
+      setTurns((previous) => previous.map((turn) => ({
+        ...turn,
+        savedCards: turn.savedCards?.map((item) => item.id === editing.id ? updated : item),
+      })));
+      setEditing(undefined);
       onRefreshPulse();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+    } catch (error) {
+      setErr(String(error));
     } finally {
-      setConnectBusy(null);
+      setEditBusy(false);
     }
-  };
+  }
 
   const llmConfigured = Boolean(pulse?.llmConfigured);
 
   return (
-    <div className="chat-shell">
-      <div className="chat-top">
-        <div className="row">
-          <button className="btn sm" onClick={handleNewChat}>+ 新对话</button>
-          <button
-            className="btn sm"
-            onClick={() => {
-              const next = !historyOpen;
-              setHistoryOpen(next);
-              if (next) void loadHistory();
-            }}
-          >历史会话</button>
-          <input
-            className="input"
-            style={{ width: 150, padding: '4px 8px', fontSize: 12 }}
-            placeholder="情境标签（可选）"
-            value={contextFilter}
-            onChange={(e) => setContextFilter(e.target.value)}
-          />
-        </div>
-        <div className="row">
-          <span className={`pill ${llmConfigured ? 'ok' : 'muted'}`}>
-            {llmConfigured ? (pulse?.llmLocal ? '本地 LLM' : '对话模式') : '无 LLM 笔记/检索模式'}
-          </span>
-          <label className="row" style={{ cursor: 'pointer' }}>
-            <input type="checkbox" checked={incognito} onChange={(e) => setIncognito(e.target.checked)} />
-            <span className="muted" style={{ fontWeight: incognito ? 700 : 400, color: incognito ? 'var(--warn)' : undefined }}>
-              {incognito ? '无痕开启（不落盘不读记录）' : '无痕'}
-            </span>
-          </label>
-        </div>
-      </div>
-
+    <div className={`chat-shell ${turns.length === 0 && !streaming ? 'empty-chat' : ''}`}>
       {historyOpen && (
         <div className="overlay" onClick={() => setHistoryOpen(false)}>
           <div className="drawer" onClick={(e) => e.stopPropagation()}>
@@ -247,68 +255,21 @@ export function ChatView({ pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
         </div>
       )}
 
-      <div className="chat-body" ref={bodyRef}>
+      <div className="chat-body" ref={bodyRef} onScroll={(event) => { const el = event.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72; }}>
         <div className="chat-center">
           {turns.length === 0 && !streaming && (
-            <>
-              <div className="col" style={{ marginTop: 10 }}>
-                <h2 className="title-lg">你好，我是知我 Zhiwo</h2>
-                <div className="muted">基于你本机的记忆、自传画像与个人规则直接对话；你随时能查看用到哪条记忆、纠正或设为私密。</div>
+            <div className="welcome">
+              <h1>今天，想聊点什么？</h1>
+              <p>从你的记忆出发，继续未完成的思考。</p>
+              <div className="pulse">
+                <button onClick={() => onNavigate('governance', 'obs')}><Icon name="file" size={15}/>今日采集 <b>{pulse?.capturedToday ?? '—'}</b></button>
+                <button onClick={() => onNavigate('governance', 'obs')}><Icon name="eye" size={15}/>AI 读取 <b>{pulse?.readsToday ?? '—'}</b> 次</button>
+                <button onClick={() => onNavigate('governance', 'inbox')}><Icon name="inbox" size={15}/>待处理 <b>{pulse?.pendingCount ?? '—'}</b> 项 <Icon name="chev" size={13}/></button>
               </div>
-
-              <div className="grid-3">
-                <div className="card col" style={{ cursor: 'pointer' }} onClick={() => onNavigate('governance', 'inbox')}>
-                  <div className="muted">今日采集</div>
-                  <div style={{ fontSize: 22, fontWeight: 700 }}>{pulse?.capturedToday ?? 0} 段对话</div>
-                  <div className="muted">{pulse?.pendingCount ?? 0} 条待确认 / 待治理 →</div>
-                </div>
-                <div className="card col" style={{ cursor: 'pointer' }} onClick={() => onNavigate('governance', 'obs')}>
-                  <div className="muted">今日被读取</div>
-                  <div style={{ fontSize: 22, fontWeight: 700 }}>{pulse?.readsToday ?? 0} 次</div>
-                  <div className="muted">来自 {pulse?.clientsToday ?? 0} 个 AI 客户端 · 查看审计 →</div>
-                </div>
-                <div className="card col" style={{ cursor: 'pointer' }} onClick={() => onNavigate('memories')}>
-                  <div className="muted">状态与队列</div>
-                  <div style={{ fontSize: 22, fontWeight: 700 }}>
-                    {pulse?.queuePending || pulse?.pipelinePending ? `${(pulse?.queuePending ?? 0) + (pulse?.pipelinePending ?? 0)} 待抽` : '全部就绪'}
-                  </div>
-                  <div className="muted">
-                    {pulse?.proposedNow ? '有一份 now.md 更新建议' : pulse?.nowStale ? 'now.md 已超过 7 天未更新' : '资料库运转正常'}
-                  </div>
-                </div>
-              </div>
-
-              {(pulse?.unconnectedTools?.length > 0 || pulse?.outdatedTools?.length > 0) && (
-                <div className="card col" style={{ borderColor: 'var(--brand)' }}>
-                  <div className="between">
-                    <div>
-                      <strong>发现本机已安装的 AI 工具尚未接入 Zhiwo</strong>
-                      <div className="muted">点击一下即可写入 MCP / 上下文注入与采集配置，无需手动编辑 JSON。</div>
-                    </div>
-                    <button className="btn sm" onClick={() => onNavigate('connect')}>前往连接中心</button>
-                  </div>
-                  <div className="row">
-                    {(pulse.unconnectedTools ?? []).map((t: any) => (
-                      <button
-                        key={t.target}
-                        className="btn pri sm"
-                        disabled={connectBusy === t.target}
-                        onClick={() => void quickConnect(t.target)}
-                      >{connectBusy === t.target ? '接入中…' : `一键接入 ${t.label}`}</button>
-                    ))}
-                    {(pulse.outdatedTools ?? []).map((label: string) => (
-                      <span key={label} className="pill warn">{label} 路径过期</span>
-                    ))}
-                  </div>
-                </div>
+              {discover && (pulse?.unconnectedTools?.length > 0 || pulse?.outdatedTools?.length > 0) && (
+                <div className="discover"><Icon name="plug"/>有本机工具待接入或修复。<button className="btn sm" onClick={() => onNavigate('connect')}>查看</button><button className="btn sm" aria-label="不再提示" onClick={() => { showDiscover(false); localStorage.setItem('zhiwo-hide-discovery', '1'); }}><Icon name="close" size={14}/></button></div>
               )}
-
-              <div className="row">
-                <button className="btn sm" onClick={() => void sendMessage('回顾一下我最近在推进的项目决定与偏好')}>回顾最近推进与偏好</button>
-                <button className="btn sm" onClick={() => void sendMessage('你现在了解我的哪些工作习惯与代码风格？')}>我有哪些写作/代码习惯</button>
-                <button className="btn sm" onClick={() => void sendMessage('? 决定')}>? 检索最近决定</button>
-              </div>
-            </>
+            </div>
           )}
 
           {turns.map((turn) => (
@@ -325,15 +286,18 @@ export function ChatView({ pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
                     className="btn sm"
                     onClick={() => setExpandedMemTurn((p) => ({ ...p, [turn.id]: !p[turn.id] }))}
                   >
-                    {expandedMemTurn[turn.id] ? '⌃' : '⌄'} 用到了 {turn.usedMemories.length} 条记忆
+                    <Icon name="book" size={15}/> 用到了 {turn.usedMemories.length} 条记忆 <Icon name="down" size={14}/>
                   </button>
                   {expandedMemTurn[turn.id] && (
-                    <div className="col" style={{ marginTop: 6 }}>
+                    <div className="overlay" onClick={() => setExpandedMemTurn({})}>
+                    <div className="drawer" role="dialog" aria-modal="true" aria-label="本轮上下文" onClick={(event) => event.stopPropagation()}>
+                      <div className="between"><h2 className="title-lg">本轮上下文</h2><button autoFocus aria-label="关闭" className="btn sm" onClick={() => setExpandedMemTurn({})}><Icon name="close"/></button></div>
+                      <button className="btn sm" onClick={() => onNavigate('governance', 'obs')}>查看完整回执</button>
                       {turn.usedMemories.map((m) => (
                         <div key={m.id} className="card-flat col">
                           <div className="between">
                             <div className="row">
-                              <strong>{m.title}</strong>
+                              <strong>{m.title}</strong><code>rev {m.rev ?? 1}</code>
                               <span className="pill muted">{FACET_LABELS[m.facet] ?? m.facet}</span>
                               <span className="pill muted">{m.space}</span>
                               <span className="pill muted">{VISIBILITY_LABELS[m.visibility] ?? m.visibility}</span>
@@ -348,14 +312,14 @@ export function ChatView({ pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
                                     onClick={() => void rpc('pinMemory', { id: m.id }).then(() => {
                                       setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, cardActions: { ...(t.cardActions ?? {}), [`used-${m.id}`]: '已置顶' } } : t)));
                                       onRefreshPulse();
-                                    })}
+                                    }).catch((error) => setErr(String(error)))}
                                   >置顶</button>
                                   <button
                                     className="btn sm"
                                     onClick={() => void rpc('updateMemory', { id: m.id, visibility: 'vault' }).then(() => {
                                       setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, cardActions: { ...(t.cardActions ?? {}), [`used-${m.id}`]: '已设为仅归档' } } : t)));
                                       onRefreshPulse();
-                                    })}
+                                    }).catch((error) => setErr(String(error)))}
                                   >仅归档 vault</button>
                                 </>
                               )}
@@ -364,7 +328,7 @@ export function ChatView({ pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
                           <div>{m.body}</div>
                         </div>
                       ))}
-                    </div>
+                    </div></div>
                   )}
                 </div>
               )}
@@ -381,6 +345,7 @@ export function ChatView({ pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
                       </div>
                       {done ? <span className="pill muted">{done}</span> : (
                         <div className="row">
+                          <button className="btn sm" onClick={() => { setErr(''); setEditing({ id: item.id, body: item.body }); }}>修改</button>
                           <button className="btn sm" onClick={() => void actCard(turn.id, item.id, 'vault')}>仅自己看</button>
                           <button className="btn danger sm" onClick={() => void actCard(turn.id, item.id, 'forget')}>撤销</button>
                         </div>
@@ -405,6 +370,7 @@ export function ChatView({ pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
                         <div className="row">
                           <button className="btn ok sm" onClick={() => void actCard(turn.id, item.id, 'confirm')}>是这样</button>
                           <button className="btn danger sm" onClick={() => void actCard(turn.id, item.id, 'retract')}>不是</button>
+                          <button className="btn sm" onClick={() => onNavigate('governance', 'inbox')}>稍后再理</button>
                         </div>
                       )}
                     </div>
@@ -422,32 +388,60 @@ export function ChatView({ pulse, onRefreshPulse, onNavigate }: ChatViewProps) {
         </div>
       </div>
 
+      {editing && <dialog className="modal command-dialog" aria-label="修改记忆" ref={editDialog} onCancel={() => setEditing(undefined)}>
+        <h2 className="title-md">修改记忆</h2>
+        <label className="col">记忆正文<textarea autoFocus className="input" value={editing.body} onChange={(event) => setEditing({ ...editing, body: event.target.value })}/></label>
+        {err && <div className="pill bad" role="alert">{err}</div>}
+        <div className="row"><button className="btn pri" disabled={editBusy || !editing.body.trim()} onClick={() => void saveEdit()}>保存修改</button><button className="btn" onClick={() => setEditing(undefined)}>取消</button></div>
+      </dialog>}
       <div className="chat-compose">
-        <div className="chat-compose-inner">
+        <div className="chat-compose-inner"><div className="composer-surface">
           <textarea
             className="input"
+            ref={composer}
+            aria-label="消息"
             rows={2}
-            placeholder={llmConfigured ? '提问你的过往经验、直接告诉我一条新事实，或「? 关键词」只检不答（Enter 发送，Shift+Enter 换行）' : '未配置 LLM：输入内容点击发送将直接记为笔记；「? 关键词」直接检索本地资料库'}
+            placeholder={llmConfigured ? '说点什么，或输入 / 查看快捷指令…' : '快速记录，或输入 ? 搜索记忆…'}
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onCompositionStart={() => { composing.current = true; }}
+            onCompositionEnd={() => { composing.current = false; }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !composing.current && e.keyCode !== 229) {
                 e.preventDefault();
                 void sendMessage();
               }
             }}
           />
           <div className="between">
-            <span className="muted">
-              {incognito ? '当前为无痕对话：不写入资料库、不记录读取收据' : '对话完成后会自动抽取长期偏好并更新历史档案'}
-            </span>
             <div className="row">
-              <button className="btn sm" disabled={!input.trim() || streaming} onClick={() => void quickSaveNote()}>直接存为笔记</button>
-              <button className="btn pri" disabled={!input.trim() || streaming} onClick={() => void sendMessage()}>
-                {streaming ? '生成中…' : '发送'}
-              </button>
+              <button className="btn quiet sm" aria-label="导入资料" onClick={() => onNavigate('connect', 'sources')}><Icon name="plus"/></button>
+              <button className="btn quiet sm" onClick={() => setCommands(!commands)} aria-expanded={commands}>/ 指令</button>
+              <span className="muted">{llmConfigured ? '默认模型' : '离线记录'}</span>
+            </div>
+            <div className="row">
+              <button className="btn quiet sm" aria-pressed={incognito} disabled={streaming} onClick={() => {
+                if (turns.length) handleNewChat();
+                setIncognito(!incognito);
+              }}><Icon name="lock" size={14}/> {incognito ? '无痕开启' : '无痕'}</button>
+              {streaming ? <button className="btn pri" onClick={() => { if (streamId.current) void window.zhiwo?.stopChat(streamId.current); }}>停止生成</button>
+                : <button className="btn pri send" aria-label="发送" disabled={!input.trim()} onClick={() => void sendMessage()}><Icon name="arrow"/></button>}
             </div>
           </div>
+          {commands && <div className="row">
+            {['/remember', '/recall', '/import', '?'].map((command) => <button className="btn sm" key={command} onClick={() => {
+              setCommands(false);
+              if (command === '/import') onNavigate('connect', 'sources');
+              else { setInput(command + ' '); composer.current?.focus(); }
+            }}>{command}</button>)}
+          </div>}
+        </div>
+        <div className="muted chat-foot">{incognito ? '无痕对话 · 不写入来源层' : '记忆读取可追溯，写入可撤销。'}</div>
+        <details className="muted"><summary>会话选项</summary><div className="row">
+          <input className="input" placeholder="情境标签（可选）" value={contextFilter} onChange={(e) => setContextFilter(e.target.value)}/>
+          <button className="btn sm" onClick={() => { setHistoryOpen(true); void loadHistory(); }}>历史会话</button>
+          <button className="btn sm" disabled={!input.trim() || streaming || incognito} onClick={() => void quickSaveNote()}>直接存为笔记</button>
+        </div></details>
         </div>
       </div>
     </div>

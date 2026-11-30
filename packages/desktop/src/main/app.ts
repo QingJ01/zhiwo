@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, extname, join, normalize, resolve } from 'node:path';
+import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   Vault, WatchState, embedderFromEnv, findExports, isLlmConfigured, pendingCaptures,
@@ -30,13 +30,14 @@ const MIME: Record<string, string> = {
   '.js': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
   '.png': 'image/png',
   '.json': 'application/json; charset=utf-8',
 };
 
 export async function startDesktopApp(): Promise<void> {
   const electron = await import('electron');
-  const { app, BrowserWindow, Tray, Menu, Notification, dialog, ipcMain, nativeImage, protocol, shell } = electron;
+  const { app, BrowserWindow, Tray, Menu, Notification, dialog, clipboard, ipcMain, nativeImage, protocol, shell } = electron;
   const headless = process.env.ZHIWO_DESKTOP_HEADLESS === '1';
 
   if (!headless && !app.requestSingleInstanceLock()) {
@@ -277,6 +278,7 @@ export async function startDesktopApp(): Promise<void> {
       minHeight: 540,
       show: !headless,
       title: '知我 Zhiwo',
+      autoHideMenuBar: true,
       titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
       webPreferences: {
         preload: preloadPath,
@@ -284,6 +286,7 @@ export async function startDesktopApp(): Promise<void> {
         sandbox: true,
         nodeIntegration: false,
         webSecurity: true,
+        backgroundThrottling: !headless,
       },
     });
 
@@ -312,7 +315,7 @@ export async function startDesktopApp(): Promise<void> {
     const u = new URL(request.url);
     const rel = normalize(decodeURIComponent(u.pathname)).replace(/^[/\\]+/, '') || 'index.html';
     const candidate = resolve(rendererDir, rel);
-    const safeTarget = candidate.startsWith(rendererDir) && existsSync(candidate) && statSync(candidate).isFile()
+    const safeTarget = candidate.startsWith(rendererDir + sep) && existsSync(candidate) && statSync(candidate).isFile()
       ? candidate
       : join(rendererDir, 'index.html');
     const body = readFileSync(safeTarget);
@@ -324,14 +327,38 @@ export async function startDesktopApp(): Promise<void> {
     });
   });
 
-  ipcMain.handle('zhiwo:invoke', async (_ev, action: AppAction, payload?: unknown) => {
+  ipcMain.handle('zhiwo:invoke', async (ev, action: AppAction, payload?: unknown) => {
+    if (ev.sender !== mainWin?.webContents || ev.senderFrame?.url !== 'zhiwo-app://local/index.html') throw new Error('Invalid sender');
+    if (action === 'streamAppChat') throw new Error('Use the chat stream channel');
+    if (action === 'createConnectorToken') {
+      if (typeof payload !== 'string' || !payload.trim() || payload.length > 100) throw new Error('客户端名称无效');
+      const result = await api.createConnectorToken(payload);
+      clipboard.writeText(result.token);
+      return { id: result.id };
+    }
     return dispatchAppAction(api, action, payload);
   });
 
+  let activeChat: { id: string; controller: AbortController } | undefined;
+  ipcMain.handle('zhiwo:chat-stop', (ev, streamId: string) => {
+    if (ev.sender === mainWin?.webContents && activeChat?.id === streamId) activeChat.controller.abort();
+  });
   ipcMain.handle('zhiwo:chat-stream', async (ev, streamId: string, opts: Parameters<AppApi['streamAppChat']>[0]) => {
-    return api.streamAppChat(opts, (delta) => {
-      try { ev.sender.send('zhiwo:chat-delta', { streamId, delta }); } catch { /* ignore */ }
-    });
+    if (ev.sender !== mainWin?.webContents || typeof streamId !== 'string' || streamId.length > 64 || activeChat) {
+      throw new Error('当前已有生成任务或请求无效');
+    }
+    const controller = new AbortController();
+    activeChat = { id: streamId, controller };
+    try {
+      return await api.streamAppChat(opts, (delta) => {
+        if (!controller.signal.aborted && !ev.sender.isDestroyed()) ev.sender.send('zhiwo:chat-delta', { streamId, delta });
+      }, controller.signal);
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error('Chat generation cancelled');
+      throw error;
+    } finally {
+      activeChat = undefined;
+    }
   });
 
   ipcMain.handle('zhiwo:pick-path', async (_ev, mode: 'dir' | 'file') => {
