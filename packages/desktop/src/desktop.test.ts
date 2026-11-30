@@ -116,7 +116,10 @@ describe('desktop Electron M0 & headless E2E', () => {
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: fakeHome, ZHIWO_DESKTOP_HEADLESS: '1' };
     delete env.ELECTRON_RUN_AS_NODE;
 
-    const child = spawn(electronExe, [desktopEntry, `--user-data-dir=${userDataDir}`], {
+    const linuxArgs = process.platform === 'linux'
+      ? ['--no-sandbox', ...(!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? ['--ozone-platform=headless', '--disable-gpu'] : [])]
+      : [];
+    const child = spawn(electronExe, [...linuxArgs, desktopEntry, `--user-data-dir=${userDataDir}`], {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
